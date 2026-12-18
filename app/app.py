@@ -466,8 +466,90 @@ def plural(n, uno, varios):
 # BASE DE DATOS
 # ============================================================
 
+class _Fila(dict):
+    """Fila accesible por nombre y por índice, como sqlite3.Row."""
+    def __getitem__(self, clave):
+        if isinstance(clave, int):
+            return list(self.values())[clave]
+        return super().__getitem__(clave)
+
+class _Cursor:
+    def __init__(self, filas):
+        self._filas = filas
+    def fetchall(self):
+        return self._filas
+    def fetchone(self):
+        return self._filas[0] if self._filas else None
+
+class _ConexionTurso:
+    """Cliente libSQL por HTTP (pipeline) sin dependencias extra.
+
+    URL y token salen de st.secrets["turso"] o de las variables de entorno
+    TURSO_DATABASE_URL y TURSO_AUTH_TOKEN. Nunca van en el repositorio.
+    """
+    def __init__(self, url, token):
+        self.url = url.replace("libsql://", "https://").rstrip("/")
+        self.token = token
+
+    def _pipeline(self, sentencias):
+        import urllib.request, urllib.error
+        cuerpo = {"requests": [{"type": "execute", "stmt": s} for s in sentencias]
+                  + [{"type": "close"}]}
+        req = urllib.request.Request(self.url + "/v2/pipeline",
+            data=json.dumps(cuerpo).encode(), method="POST")
+        req.add_header("Authorization", "Bearer " + self.token)
+        req.add_header("Content-Type", "application/json")
+        import time
+        for intento in range(4):
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    resultado = json.loads(resp.read())
+                break
+            except (ConnectionError, TimeoutError, urllib.error.URLError):
+                if intento == 3:
+                    raise
+                time.sleep(1.5 * (intento + 1))
+        filas = []
+        for r in resultado["results"]:
+            if r["type"] == "error":
+                raise RuntimeError(r["error"]["message"])
+            if r["type"] == "ok" and r["response"]["type"] == "execute":
+                res = r["response"]["result"]
+                cols = [c["name"] for c in res["cols"]]
+                filas = [_Fila(zip(cols, [c.get("value") for c in fila]))
+                         for fila in res["rows"]]
+        return filas
+
+    @staticmethod
+    def _arg(v):
+        if v is None: return {"type": "null"}
+        if isinstance(v, bool): return {"type": "integer", "value": str(int(v))}
+        if isinstance(v, int): return {"type": "integer", "value": str(v)}
+        if isinstance(v, float): return {"type": "float", "value": v}
+        return {"type": "text", "value": str(v)}
+
+    def execute(self, sql, params=()):
+        stmt = {"sql": sql, "args": [self._arg(v) for v in params]}
+        return _Cursor(self._pipeline([stmt]))
+
+    def executescript(self, script):
+        sentencias = [{"sql": s.strip()} for s in script.split(";") if s.strip()]
+        self._pipeline(sentencias)
+
+    def commit(self):
+        pass  # el pipeline confirma cada sentencia
+
 @st.cache_resource
 def get_conn():
+    url = token = None
+    try:
+        url = st.secrets["turso"]["url"]
+        token = st.secrets["turso"]["token"]
+    except Exception:
+        url = os.environ.get("TURSO_DATABASE_URL")
+        token = os.environ.get("TURSO_AUTH_TOKEN")
+    if url and token:
+        return _ConexionTurso(url, token)
     c = sqlite3.connect(str(DB_PATH), check_same_thread=False)
     c.row_factory = sqlite3.Row
     return c
