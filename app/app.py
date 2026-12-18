@@ -516,9 +516,23 @@ class _ConexionTurso:
             if r["type"] == "ok" and r["response"]["type"] == "execute":
                 res = r["response"]["result"]
                 cols = [c["name"] for c in res["cols"]]
-                filas = [_Fila(zip(cols, [c.get("value") for c in fila]))
+                filas = [_Fila(zip(cols, [self._valor(c) for c in fila]))
                          for fila in res["rows"]]
         return filas
+
+    @staticmethod
+    def _valor(celda):
+        """El pipeline libSQL devuelve enteros como texto; se convierten a
+        tipos Python como haría sqlite3 (sin esto, la aritmética de
+        stats_globales() revienta con TypeError)."""
+        tipo = celda.get("type")
+        if tipo == "null":
+            return None
+        if tipo == "integer":
+            return int(celda["value"])
+        if tipo == "float":
+            return float(celda["value"])
+        return celda.get("value")
 
     @staticmethod
     def _arg(v):
