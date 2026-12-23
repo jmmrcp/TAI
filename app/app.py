@@ -1033,9 +1033,9 @@ def filtro_preguntas(ambito, dificultad=None, procedencia=None):
         sql += " AND p.dificultad = ?"
         pr.append(dificultad)
     if procedencia == "elaborada":
-        sql += " AND p.origen = 'ingesta-inicial'"
+        sql += " AND p.origen IN ('ingesta-inicial','tai-test')"
     elif procedencia == "examen":
-        sql += " AND COALESCE(p.origen, '') != 'ingesta-inicial'"
+        sql += " AND COALESCE(p.origen, '') NOT IN ('ingesta-inicial','tai-test')"
     return sql, pr
 
 
@@ -1752,15 +1752,53 @@ def opciones_ambito():
     return opciones
 
 
-def etiqueta_scope(scope):
-    """Nombre legible del ámbito de un test preparado (examen, tema o nada)."""
+# Nombre corto por número global de tema, para las etiquetas de tests preparados.
+NOMBRE_CORTO_TEMA = {
+    1: "Constitución", 10: "Informática básica", 11: "Periféricos",
+    13: "Sistemas operativos", 19: "Java", 30: "TCP/IP",
+}
+# Desplazamiento del número global al número dentro del bloque.
+DESPLAZAMIENTO_BLOQUE = {1: 0, 2: 9, 3: 14, 4: 23}
+
+
+def etiqueta_scope(scope, test_id=""):
+    """Denominación entendible con bloque y tema: «B2-T2 Periféricos»."""
     if not scope:
         return ""
     if scope.startswith("examen-"):
         e = next((x for x in listar_examenes() if x["id"] == scope), None)
         return f"TAI {etiqueta_examen(e['anio'], e['modelo'])}" if e else scope
     m = re.match(r"tema-(\d+)", scope)
-    return f"Tema {int(m.group(1))}" if m else scope
+    if not m:
+        return scope
+    numero = int(m.group(1))
+    nombre = NOMBRE_CORTO_TEMA.get(numero)
+    if not nombre:
+        fila = consulta("SELECT titulo FROM temas WHERE id = ?", (scope,))
+        titulo = fila[0]["titulo"] if fila else ""
+        nombre = re.split(r"[.:]", titulo)[0].strip() if titulo else f"Tema {numero}"
+    mi = re.search(r"b(\d)t(\d+)", test_id or "")
+    if mi:
+        return f"B{mi.group(1)}-T{mi.group(2)} {nombre}"
+    for bloque, despl in DESPLAZAMIENTO_BLOQUE.items():
+        siguiente = DESPLAZAMIENTO_BLOQUE.get(bloque + 1, 99)
+        if despl < numero <= siguiente:
+            return f"B{bloque}-T{numero - despl} {nombre}"
+    return nombre
+
+
+def etiqueta_test_preparado(t):
+    """«B2-T2 Periféricos · 60 preguntas · 23/12/2026» (Joe, 2026-12-23)."""
+    if t.get("nombre"):
+        return t["nombre"]
+    ambito = etiqueta_scope(t["scope"], t["id"])
+    fecha = str(t["fecha_generacion"])[:10]
+    try:
+        fecha = datetime.strptime(fecha, "%Y-%m-%d").strftime("%d/%m/%Y")
+    except ValueError:
+        pass
+    partes = [p for p in (ambito, f"{t['n_real']} preguntas", fecha) if p]
+    return " · ".join(partes)
 
 
 def bloque_de(bloque_id):
@@ -1795,9 +1833,7 @@ def pantalla_practicar():
                 return
             mapa = {}
             for t in tests:
-                ambito_t = etiqueta_scope(t["scope"])
-                mapa[f"{t['tipo'].capitalize()}, {t['fecha_generacion']}, {t['n_real']} preguntas"
-                     + (f", {ambito_t}" if ambito_t else "") + f" ({t['id'][-6:]})"] = t["id"]
+                mapa[etiqueta_test_preparado(t)] = t["id"]
             sel = st.selectbox("Test", list(mapa))
             test_id = mapa[sel]
             disponibles = next(t["n_real"] for t in tests if t["id"] == test_id)
