@@ -32,14 +32,14 @@ if BASE_DIR.name == "app":
     BASE_DIR = BASE_DIR.parent  # Sube un nivel si el script está en la subcarpeta /app
 DB_PATH = Path(os.environ.get("OPOSICION_DB", BASE_DIR / "oposicion.db"))
 
-# Constantes SM-2 (duplicadas de srs.py)
-INTERVALOS_HUMANOS = [1, 2, 3, 5, 7, 10, 14, 21, 30, 45, 60, 90, 120, 180, 270, 365]
-FACTORES = {
-    "otra_vez": (0.0, -0.20),
-    "dificil":  (1.2, -0.15),
-    "bien":     (2.5,  0.00),
-    "facil":    (3.5, +0.15),
-}
+# Constantes SRS (variante SM-2; revisión técnica 2026-12-23)
+# El intervalo crece con el ease del ítem, no con un factor fijo: «bien» multiplica
+# por el ease y «fácil» por el ease con bonificación. «Difícil» nunca alarga el
+# intervalo: lo mantiene o lo acorta. Tope de 730 días para no perder progresión.
+INTERVALOS_HUMANOS = [1, 2, 3, 5, 7, 10, 14, 21, 30, 45, 60, 90, 120, 180, 270, 365, 540, 730]
+INTERVALO_MAX = INTERVALOS_HUMANOS[-1]
+DELTA_EASE = {"otra_vez": -0.20, "dificil": -0.15, "bien": 0.00, "facil": +0.15}
+BONUS_FACIL = 1.3
 EASE_MIN = 1.3
 EASE_MAX = 3.0
 
@@ -350,11 +350,17 @@ JS_ATAJOS = """
 <script>
 (function () {
   try {
-    var w = window.parent, d = w.document;
+    // El componente va en un iframe: los botones viven en el documento padre.
+    // Si el sandbox impide acceder a él, se escucha en el propio documento
+    // (sin efecto útil, pero sin romper) en vez de fallar en silencio total.
+    var w = window, d = document;
+    try { if (window.parent && window.parent.document) { w = window.parent; d = w.document; } } catch (err) {}
     if (w.__taiKeys) d.removeEventListener('keydown', w.__taiKeys, true);
     var h = function (e) {
-      var t = (d.activeElement && d.activeElement.tagName || '').toLowerCase();
-      if (t === 'input' || t === 'textarea' || e.ctrlKey || e.metaKey || e.altKey) return;
+      var ae = d.activeElement;
+      var t = (ae && ae.tagName || '').toLowerCase();
+      if (t === 'input' || t === 'textarea' || t === 'select' || (ae && ae.isContentEditable)
+          || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
       var btns = Array.prototype.slice.call(d.querySelectorAll('button'));
       var txt = function (b) { return (b.innerText || '').trim(); };
       var k = e.key.toLowerCase(), target = null;
@@ -546,12 +552,54 @@ class _ConexionTurso:
         stmt = {"sql": sql, "args": [self._arg(v) for v in params]}
         return _Cursor(self._pipeline([stmt]))
 
+    def ejecutar_lote(self, sentencias):
+        """Ejecuta [(sql, params), ...] como batch atómico libSQL: o entran
+        todas o no entra ninguna (revisión 2026-12-23). Es la transacción que
+        el pipeline sentencia a sentencia no garantizaba."""
+        import urllib.request, urllib.error
+        pasos = [{"condition": None,
+                  "stmt": {"sql": sql, "args": [self._arg(v) for v in params]}}
+                 for sql, params in sentencias]
+        cuerpo = {"requests": [{"type": "batch", "batch": {"steps": pasos}},
+                               {"type": "close"}]}
+        req = urllib.request.Request(self.url + "/v2/pipeline",
+            data=json.dumps(cuerpo).encode(), method="POST")
+        req.add_header("Authorization", "Bearer " + self.token)
+        req.add_header("Content-Type", "application/json")
+        # Sin reintentos: si la respuesta se pierde, el batch pudo aplicarse;
+        # reintentar duplicaría el historial. El error sube y se comprueba el estado.
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            resultado = json.loads(resp.read())
+        for r in resultado["results"]:
+            if r["type"] == "error":
+                raise RuntimeError(r["error"]["message"])
+            if r["type"] == "ok" and r["response"]["type"] == "batch":
+                errores = [e for e in r["response"]["result"]["step_errors"] if e]
+                if errores:
+                    raise RuntimeError(errores[0]["message"])
+
     def executescript(self, script):
-        sentencias = [{"sql": s.strip()} for s in script.split(";") if s.strip()]
-        self._pipeline(sentencias)
+        sentencias = [(s.strip(), ()) for s in script.split(";") if s.strip()]
+        self.ejecutar_lote(sentencias)
 
     def commit(self):
-        pass  # el pipeline confirma cada sentencia
+        pass  # cada execute confirma; los lotes van por ejecutar_lote (atómico)
+
+
+def ejecutar_lote(conn, sentencias):
+    """Aplica [(sql, params), ...] atómicamente en Turso (batch) o en SQLite
+    local (transacción explícita con rollback ante error)."""
+    if isinstance(conn, _ConexionTurso):
+        conn.ejecutar_lote(sentencias)
+        return
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for sql, params in sentencias:
+            conn.execute(sql, params)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
 
 @st.cache_resource
 def get_conn():
@@ -564,9 +612,19 @@ def get_conn():
         token = os.environ.get("TURSO_AUTH_TOKEN")
     if url and token:
         return _ConexionTurso(url, token)
-    c = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+    if not DB_PATH.exists():
+        # Sin Turso y sin BD local no hay nada que abrir; y nunca se crea una
+        # BD vacía en silencio por una ruta equivocada (mode=rw).
+        raise FileNotFoundError(
+            f"No se encuentra la base de datos local en `{DB_PATH}` "
+            "y no hay conexión Turso configurada.")
+    c = sqlite3.connect(f"file:{DB_PATH}?mode=rw", uri=True, check_same_thread=False)
     c.row_factory = sqlite3.Row
     return c
+
+
+def nombre_bd():
+    return "Turso (remota)" if isinstance(get_conn(), _ConexionTurso) else DB_PATH.name
 
 
 def consulta(sql, params=()):
@@ -653,11 +711,43 @@ def calcular_estado(intervalo, respuesta):
     return "dominado"
 
 
+def calcular_srs(ease, intervalo, respuesta):
+    """Motor SRS puro y comprobable, separado en sus piezas (revisión 2026-12-23):
+    evaluación → facilidad (ease) → intervalo → dominio (estado) → programación (due).
+
+    - «otra_vez»: vuelve a 1 día.
+    - «dificil»: nunca alarga; baja al escalón humano anterior desde 5 días.
+    - «bien»: intervalo × ease. «facil»: intervalo × ease × BONUS_FACIL.
+    El ease interviene por fin en el cálculo, como en SM-2.
+    """
+    nuevo_ease = max(EASE_MIN, min(EASE_MAX, (ease or 2.5) + DELTA_EASE[respuesta]))
+    base = intervalo if intervalo and intervalo > 0 else 1
+    if respuesta == "otra_vez":
+        nuevo_intervalo = 1
+    elif respuesta == "dificil":
+        # Escala al escalón humano anterior (o se mantiene en los cortos):
+        # jamás por encima del intervalo que ya tenía.
+        menores = [v for v in INTERVALOS_HUMANOS if v < base]
+        nuevo_intervalo = menores[-1] if base >= 5 and menores else base
+    elif respuesta == "bien":
+        nuevo_intervalo = redondear_intervalo(base * nuevo_ease)
+    else:  # facil
+        nuevo_intervalo = redondear_intervalo(base * nuevo_ease * BONUS_FACIL)
+    nuevo_intervalo = max(1, min(INTERVALO_MAX, nuevo_intervalo))
+    return {
+        "ease": nuevo_ease,
+        "intervalo": nuevo_intervalo,
+        "estado": calcular_estado(nuevo_intervalo, respuesta),
+        "due": (date.today() + timedelta(days=nuevo_intervalo)).isoformat(),
+    }
+
+
 def actualizar_srs(item_key, respuesta, espejos=()):
     """Actualiza un ítem del SRS. Devuelve dict con el resultado.
 
     `espejos`: claves de fichas gemelas (p. ej. `sup:<pregunta>` de una pregunta que también
     tiene su ficha `test:`). Reciben el mismo estado, sin duplicar el historial.
+    Ítem, espejos e historial se escriben en un solo lote atómico.
     """
     conn = get_conn()
     row = conn.execute(
@@ -666,40 +756,27 @@ def actualizar_srs(item_key, respuesta, espejos=()):
     if not row:
         return None
 
-    ease, intervalo = row["ease"], row["intervalo_dias"]
-    factor, delta_ease = FACTORES[respuesta]
-    nuevo_ease = max(EASE_MIN, min(EASE_MAX, ease + delta_ease))
-
-    if respuesta == "otra_vez":
-        nuevo_intervalo = 1
-    else:
-        base = intervalo if intervalo > 0 else 1
-        nuevo_intervalo = redondear_intervalo(base * factor)
-
-    nuevo_estado = calcular_estado(nuevo_intervalo, respuesta)
-    nuevo_due = (date.today() + timedelta(days=nuevo_intervalo)).isoformat()
-
-    for clave in (item_key, *espejos):
-        conn.execute("""
-            UPDATE srs_items SET
-                ease = ?, intervalo_dias = ?, estado = ?, due = ?,
-                ultima_respuesta = ?,
-                veces_fallada = veces_fallada + ?,
-                veces_acertada = veces_acertada + ?
-            WHERE item_key = ?
-        """, (
-            nuevo_ease, nuevo_intervalo, nuevo_estado, nuevo_due,
-            respuesta,
-            1 if respuesta in ("otra_vez", "dificil") else 0,
-            1 if respuesta in ("bien", "facil") else 0,
-            clave,
-        ))
-    conn.execute("""
+    calc = calcular_srs(row["ease"], row["intervalo_dias"], respuesta)
+    sentencias = [("""
+        UPDATE srs_items SET
+            ease = ?, intervalo_dias = ?, estado = ?, due = ?,
+            ultima_respuesta = ?,
+            veces_fallada = veces_fallada + ?,
+            veces_acertada = veces_acertada + ?
+        WHERE item_key = ?
+    """, (
+        calc["ease"], calc["intervalo"], calc["estado"], calc["due"],
+        respuesta,
+        1 if respuesta in ("otra_vez", "dificil") else 0,
+        1 if respuesta in ("bien", "facil") else 0,
+        clave,
+    )) for clave in (item_key, *espejos)]
+    sentencias.append(("""
         INSERT INTO srs_historial (item_key, fecha, respuesta, intervalo)
         VALUES (?, ?, ?, ?)
-    """, (item_key, hoy_iso(), respuesta, nuevo_intervalo))
-    conn.commit()
-    return {"intervalo": nuevo_intervalo, "estado": nuevo_estado}
+    """, (item_key, hoy_iso(), respuesta, calc["intervalo"])))
+    ejecutar_lote(conn, sentencias)
+    return {"intervalo": calc["intervalo"], "estado": calc["estado"]}
 
 
 # ============================================================
@@ -765,8 +842,14 @@ def stats_globales():
     s["cupo_nuevos"] = max(0, nuevos_por_dia() - s["nuevos_hechos"])
     s["nuevos_hoy"] = min(s["cupo_nuevos"], s["nuevo"])
     s["hoy"] = s["repasos"] + s["nuevos_hoy"]
-    resp = s["ac"] + s["fa"]
-    s["precision"] = (s["ac"] / resp * 100) if resp else None
+    # Precisión desde el historial de respuestas, no de los contadores
+    # acumulados por ítem (que cuentan «difícil» como fallo y mezclan espejos).
+    # «Difícil» no suma ni como acierto ni como fallo.
+    h = consulta("""SELECT COALESCE(SUM(respuesta IN ('bien', 'facil')), 0) AS ok,
+                           COALESCE(SUM(respuesta = 'otra_vez'), 0) AS ko
+                    FROM srs_historial""")[0]
+    resp = h["ok"] + h["ko"]
+    s["precision"] = (h["ok"] / resp * 100) if resp else None
     s["racha"] = racha()
     return s
 
@@ -890,14 +973,16 @@ def _meta_preguntas(pids):
     return meta
 
 
-def _item_test(f, meta):
+def _item_test(f, meta, item_key=None, espejos=None):
     pid = f["pregunta_id"]
     m = meta.get(pid, {})
     return {
         "tipo": "test",
         "pregunta_id": pid,
-        "item_key": f"test:{f['tema_id']}:{pid}",
-        "espejos": [f"sup:{pid}"] if m.get("supuesto") else [],
+        # La clave de origen se conserva: una ficha `sup:` no se convierte en
+        # `test:` al resolverla (revisión 2026-12-23); su espejo es la gemela.
+        "item_key": item_key or f"test:{f['tema_id']}:{pid}",
+        "espejos": espejos if espejos is not None else ([f"sup:{pid}"] if m.get("supuesto") else []),
         "tema_id": f["tema_id"],
         "concepto_id": f["concepto_id"],
         "enunciado": f["enunciado"],
@@ -943,16 +1028,21 @@ def resolver_items(keys):
     """Convierte claves de srs_items en ítems listos para mostrar (respeta el orden; omite huérfanos)."""
     keys = list(keys)
     pids, fids, rids = [], [], []
+
+    def parte(k, n):
+        trozos = k.split(":", n)
+        return trozos[n] if len(trozos) > n else None
+
     for k in keys:
         tipo = k.split(":", 1)[0]
-        if tipo == "test":
-            pids.append(k.split(":", 2)[2])
-        elif tipo == "sup":
-            pids.append(k.split(":", 1)[1])
-        elif tipo in ("card", "cloze"):
-            fids.append(k.split(":", 2)[2])
-        elif tipo == "cuadro":
-            rids.append(k.split(":", 2)[2])
+        if tipo == "test" and parte(k, 2):
+            pids.append(parte(k, 2))
+        elif tipo == "sup" and parte(k, 1):
+            pids.append(parte(k, 1))
+        elif tipo in ("card", "cloze") and parte(k, 2):
+            fids.append(parte(k, 2))
+        elif tipo == "cuadro" and parte(k, 2):
+            rids.append(parte(k, 2))
     pregs = {r["pregunta_id"]: r for r in en_lote(SQL_PREG + " WHERE p.id IN ({ids})", pids)}
     meta = _meta_preguntas(pregs)
     fcs = {r["id"]: r for r in en_lote(
@@ -962,14 +1052,19 @@ def resolver_items(keys):
     for k in keys:
         tipo = k.split(":", 1)[0]
         it = None
-        if tipo in ("test", "sup"):
-            r = pregs.get(k.split(":", 2)[2] if tipo == "test" else k.split(":", 1)[1])
-            it = _item_test(r, meta) if r else None
-        elif tipo in ("card", "cloze"):
-            r = fcs.get(k.split(":", 2)[2])
+        if tipo == "test" and parte(k, 2):
+            r = pregs.get(parte(k, 2))
+            it = _item_test(r, meta, item_key=k) if r else None
+        elif tipo == "sup" and parte(k, 1):
+            r = pregs.get(parte(k, 1))
+            if r:
+                it = _item_test(r, meta, item_key=k,
+                                espejos=[f"test:{r['tema_id']}:{r['pregunta_id']}"])
+        elif tipo in ("card", "cloze") and parte(k, 2):
+            r = fcs.get(parte(k, 2))
             it = _item_flash(r, k) if r else None
-        elif tipo == "cuadro":
-            r = cfs.get(k.split(":", 2)[2])
+        elif tipo == "cuadro" and parte(k, 2):
+            r = cfs.get(parte(k, 2))
             it = _item_cuadro(r) if r else None
         if it:
             items.append(it)
@@ -1003,14 +1098,16 @@ def cargar_items_nuevos(limite=10):
 SQL_DEBILES = "(s.veces_fallada > 0 OR s.ultima_respuesta IN ('otra_vez', 'dificil'))"
 
 
-def contar_debiles():
-    return consulta(f"SELECT COUNT(*) {SRS_FROM} WHERE {SQL_DEBILES} {srs_filtro()}")[0][0]
+def contar_debiles(ambito=("todo", None)):
+    sc, pr = scope_sql("s.tema_id", ambito)
+    return consulta(f"SELECT COUNT(*) {SRS_FROM} WHERE {SQL_DEBILES} {srs_filtro()} {sc}", pr)[0][0]
 
 
-def cargar_items_debiles(limite=30):
+def cargar_items_debiles(limite=30, ambito=("todo", None)):
+    sc, pr = scope_sql("s.tema_id", ambito)
     claves = [r[0] for r in consulta(f"""
-        SELECT s.item_key {SRS_FROM} WHERE {SQL_DEBILES} {srs_filtro()}
-        ORDER BY s.veces_fallada DESC, RANDOM() LIMIT ?""", (limite,))]
+        SELECT s.item_key {SRS_FROM} WHERE {SQL_DEBILES} {srs_filtro()} {sc}
+        ORDER BY s.veces_fallada DESC, RANDOM() LIMIT ?""", pr + [limite])]
     return resolver_items(claves)
 
 
@@ -1144,7 +1241,9 @@ def normalizar(texto):
 
 def validar_respuesta_cloze(entrada, respuestas_correctas):
     entrada_norm = normalizar(entrada)
-    return any(normalizar(c) == entrada_norm for c in respuestas_correctas)
+    if not entrada_norm:
+        return False
+    return any(normalizar(c) == entrada_norm for c in respuestas_correctas if normalizar(c))
 
 
 # Admite {{c1::texto}}, {c1::texto} y {{texto}}
@@ -1167,6 +1266,24 @@ def partes_cloze(texto):
 def respuestas_cloze(item):
     r = [p[1] for p in partes_cloze(item["texto"]) if p[0] == "b"]
     return r or list(item.get("respuestas") or [])
+
+
+def validar_cloze(item):
+    """Correspondencia huecos ↔ respuestas (revisión 2026-12-23).
+    Devuelve (ok, motivo). Un cloze inválido no debe romper la sesión ni
+    registrar respuesta en el SRS."""
+    huecos = [p[1] for p in partes_cloze(item.get("texto")) if p[0] == "b"]
+    guardadas = list(item.get("respuestas") or [])
+    if huecos and guardadas and len(huecos) != len(guardadas):
+        return False, f"{len(huecos)} huecos en el texto y {len(guardadas)} respuestas guardadas"
+    respuestas = huecos or guardadas
+    if not respuestas:
+        return False, "sin huecos ni respuestas"
+    if any(not str(r).strip() for r in respuestas):
+        return False, "alguna respuesta está vacía"
+    if not (item.get("texto") or "").strip():
+        return False, "texto vacío"
+    return True, ""
 
 
 # ============================================================
@@ -1420,9 +1537,20 @@ def render_card(item):
 
 
 def render_cloze(item):
+    ok_cloze, motivo = validar_cloze(item)
+    if not ok_cloze:
+        st.warning(f"Este ejercicio de huecos está mal formado ({motivo}) y se salta "
+                   "sin registrar respuesta.")
+        if st.button("Saltar ítem", type="primary", use_container_width=True,
+                     key=f"saltac_{item['item_key']}"):
+            _avanzar()
+        return
     partes = partes_cloze(item["texto"])
     respuestas = respuestas_cloze(item)
     res = st.session_state.get("cloze_res")
+    if res is not None and len(res.get("oks", [])) != len(respuestas):
+        res = None
+        st.session_state.pop("cloze_res", None)
 
     if res is None:
         n_huecos, html_q = 0, ""
@@ -1839,6 +1967,7 @@ def pantalla_practicar():
             disponibles = next(t["n_real"] for t in tests if t["id"] == test_id)
             items_fn = lambda n: cargar_test_preparado(test_id)
             titulo, ordenado = "Test preparado", True
+            st.caption("El test preparado se hace entero, tal como se generó.")
         elif tipo == "examen":
             examenes = listar_examenes()
             mapa = {f"TAI {etiqueta_examen(e['anio'], e['modelo'])}": e for e in examenes}
@@ -1874,9 +2003,12 @@ def pantalla_practicar():
             disponibles = sp["n"] + (sp["n_res"] if reserva else 0)
             items_fn = lambda n: cargar_supuesto(sp["id"], reserva)
             titulo, ordenado = sp["titulo"], True
+            st.caption("Las preguntas sin verificar también se incluyen.")
         elif tipo == "debiles":
-            disponibles = contar_debiles()
-            items_fn = lambda n: cargar_items_debiles(n)
+            etiqueta_a = st.selectbox("Ámbito", etiquetas, key="prac_ambito_debiles")
+            ambito = dict(ambitos)[etiqueta_a]
+            disponibles = contar_debiles(ambito)
+            items_fn = lambda n, ambito=ambito: cargar_items_debiles(n, ambito)
             titulo = "Puntos débiles"
             st.caption("Los más fallados salen primero.")
         else:
@@ -2131,7 +2263,7 @@ def barra_superior(en_sesion=False):
                                "Los exámenes y supuestos oficiales las incluyen siempre.")
                 st.number_input("Ítems nuevos por día", min_value=0, max_value=500, step=5, key="nuevos_dia",
                                 help="Máximo de ítems sin empezar que se añaden al repaso diario.")
-                st.caption(f"Versión 0.5. Base de datos: {DB_PATH.name}")
+                st.caption(f"Versión 0.5. Base de datos: {nombre_bd()}")
 
 
 # ============================================================
@@ -2151,11 +2283,14 @@ def tema_inicial():
 
 
 def main():
-    if not DB_PATH.exists():
-        st.error(f"No se encuentra la base de datos en `{DB_PATH}`.")
+    # Con Turso configurado no se exige SQLite local; sin Turso, get_conn()
+    # exige la BD local y no crea una vacía (revisión 2026-12-23).
+    try:
+        get_conn()
+        asegurar_esquema()
+    except Exception as exc:
+        st.error(f"Error al inicializar la base de datos: {exc}")
         st.stop()
-
-    asegurar_esquema()
 
     ss = st.session_state
     tema_inicial()
