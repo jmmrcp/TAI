@@ -32,12 +32,12 @@ if BASE_DIR.name == "app":
     BASE_DIR = BASE_DIR.parent  # Sube un nivel si el script está en la subcarpeta /app
 DB_PATH = Path(os.environ.get("OPOSICION_DB", BASE_DIR / "oposicion.db"))
 
-# Constantes SRS (variante SM-2; revisión técnica 2026-12-23)
+# Constantes SRS (variante SM-2; revisión técnica 2026-12-23, variante de Joe 2026-12-24)
 # El intervalo crece con el ease del ítem, no con un factor fijo: «bien» multiplica
-# por el ease y «fácil» por el ease con bonificación. «Difícil» nunca alarga el
-# intervalo: lo mantiene o lo acorta. Tope de 730 días para no perder progresión.
+# por el ease y «fácil» por el ease con bonificación. «Difícil» mantiene el intervalo
+# (ni alarga ni acorta). Sin tope de intervalo: por encima del último escalón humano
+# el intervalo sigue creciendo con el ease. Los dominados reaparecen al vencer.
 INTERVALOS_HUMANOS = [1, 2, 3, 5, 7, 10, 14, 21, 30, 45, 60, 90, 120, 180, 270, 365, 540, 730]
-INTERVALO_MAX = INTERVALOS_HUMANOS[-1]
 DELTA_EASE = {"otra_vez": -0.20, "dificil": -0.15, "bien": 0.00, "facil": +0.15}
 BONUS_FACIL = 1.3
 EASE_MIN = 1.3
@@ -698,7 +698,9 @@ def redondear_intervalo(raw):
     for v in INTERVALOS_HUMANOS:
         if v >= raw:
             return v
-    return INTERVALOS_HUMANOS[-1]
+    # Sin tope (variante de Joe 2026-12-24): pasado el último escalón humano
+    # se conserva el valor calculado, redondeado al alza a días enteros.
+    return int(raw) if raw == int(raw) else int(raw) + 1
 
 
 def calcular_estado(intervalo, respuesta):
@@ -712,28 +714,27 @@ def calcular_estado(intervalo, respuesta):
 
 
 def calcular_srs(ease, intervalo, respuesta):
-    """Motor SRS puro y comprobable, separado en sus piezas (revisión 2026-12-23):
+    """Motor SRS puro y comprobable, separado en sus piezas (revisión 2026-12-23;
+    variante de Joe 2026-12-24):
     evaluación → facilidad (ease) → intervalo → dominio (estado) → programación (due).
 
     - «otra_vez»: vuelve a 1 día.
-    - «dificil»: nunca alarga; baja al escalón humano anterior desde 5 días.
+    - «dificil»: mantiene el intervalo, ni alarga ni acorta (solo baja el ease).
     - «bien»: intervalo × ease. «facil»: intervalo × ease × BONUS_FACIL.
-    El ease interviene por fin en el cálculo, como en SM-2.
+    - Sin tope de intervalo. El ease interviene en el cálculo, como en SM-2.
     """
     nuevo_ease = max(EASE_MIN, min(EASE_MAX, (ease or 2.5) + DELTA_EASE[respuesta]))
     base = intervalo if intervalo and intervalo > 0 else 1
     if respuesta == "otra_vez":
         nuevo_intervalo = 1
     elif respuesta == "dificil":
-        # Escala al escalón humano anterior (o se mantiene en los cortos):
-        # jamás por encima del intervalo que ya tenía.
-        menores = [v for v in INTERVALOS_HUMANOS if v < base]
-        nuevo_intervalo = menores[-1] if base >= 5 and menores else base
+        # Variante de Joe 2026-12-24: el intervalo se mantiene tal cual.
+        nuevo_intervalo = base
     elif respuesta == "bien":
         nuevo_intervalo = redondear_intervalo(base * nuevo_ease)
     else:  # facil
         nuevo_intervalo = redondear_intervalo(base * nuevo_ease * BONUS_FACIL)
-    nuevo_intervalo = max(1, min(INTERVALO_MAX, nuevo_intervalo))
+    nuevo_intervalo = max(1, nuevo_intervalo)  # sin tope (variante 2026-12-24)
     return {
         "ease": nuevo_ease,
         "intervalo": nuevo_intervalo,
@@ -836,7 +837,7 @@ def stats_globales():
                COALESCE(SUM(s.estado = 'en-progreso'), 0) AS prog,
                COALESCE(SUM(s.estado = 'por-aprender'), 0) AS porap,
                COALESCE(SUM(s.estado = 'sin-empezar'), 0) AS nuevo,
-               COALESCE(SUM(s.estado IN ('por-aprender', 'en-progreso') AND s.due <= ?), 0) AS repasos,
+               COALESCE(SUM(s.estado IN ('por-aprender', 'en-progreso', 'dominado') AND s.due <= ?), 0) AS repasos,
                COALESCE(SUM(s.veces_acertada), 0) AS ac,
                COALESCE(SUM(s.veces_fallada), 0) AS fa
         {SRS_FROM} WHERE 1 = 1 {srs_filtro()}
@@ -887,7 +888,7 @@ def listar_bloques_temas():
                COALESCE(SUM(s.estado = 'en-progreso'), 0) AS n_prog,
                COALESCE(SUM(s.estado = 'por-aprender'), 0) AS n_porap,
                COALESCE(SUM(s.estado = 'sin-empezar'), 0) AS n_nuevo,
-               COALESCE(SUM(s.estado IN ('por-aprender', 'en-progreso') AND s.due <= ?), 0) AS n_hoy
+               COALESCE(SUM(s.estado IN ('por-aprender', 'en-progreso', 'dominado') AND s.due <= ?), 0) AS n_hoy
         FROM temas t LEFT JOIN {srs_filtrado()} s ON s.tema_id = t.id
         GROUP BY t.id ORDER BY t.numero
     """, (hoy_iso(),))
@@ -1079,7 +1080,7 @@ def cargar_items_srs_hoy(limite=30):
     """Repasos vencidos primero; el hueco que quede se rellena con nuevos, respetando el cupo diario."""
     claves = [r[0] for r in consulta(f"""
         SELECT s.item_key {SRS_FROM}
-        WHERE s.estado IN ('por-aprender', 'en-progreso') AND s.due <= ? {srs_filtro()}
+        WHERE s.estado IN ('por-aprender', 'en-progreso', 'dominado') AND s.due <= ? {srs_filtro()}
         ORDER BY s.due, RANDOM() LIMIT ?""", (hoy_iso(), limite))]
     hueco = min(limite - len(claves), max(0, nuevos_por_dia() - nuevos_introducidos_hoy()))
     if hueco > 0:
