@@ -803,7 +803,11 @@ SRS_FROM = f"FROM srs_items s LEFT JOIN preguntas pv ON pv.id = {PID_SQL}"
 
 
 def srs_filtro():
-    f = " AND s.tipo != 'sup'"
+    # Repaso R: solo preguntas de test (elaboradas y de examen) de temas
+    # activos. Flashcards/cloze/cuadro quedan para prácticas; las de examen
+    # solo entran si su tema está activo.
+    f = (" AND s.tipo = 'test'"
+         " AND s.tema_id IN (SELECT id FROM temas WHERE activo = 1)")
     if solo_verificadas():
         f += " AND (pv.id IS NULL OR pv.verificado = 1)"
     return f
