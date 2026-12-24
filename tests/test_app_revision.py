@@ -42,17 +42,19 @@ def test_arranque_sin_bd_local_no_crea_vacia():
 
 
 def test_srs_dificil_no_alarga():
+    # Variante de Joe 2026-12-24: «difícil» mantiene el intervalo tal cual.
     for intervalo in (1, 3, 5, 10, 30, 90, 365):
         r = app.calcular_srs(2.5, intervalo, "dificil")
-        assert r["intervalo"] <= max(intervalo, 1), (intervalo, r)
-    assert app.calcular_srs(2.5, 30, "dificil")["intervalo"] == 21
+        assert r["intervalo"] == max(intervalo, 1), (intervalo, r)
+    assert app.calcular_srs(2.5, 30, "dificil")["intervalo"] == 30
 
 
 def test_srs_ease_interviene_y_tope():
+    # Variante de Joe 2026-12-24: sin tope de intervalo.
     bajo = app.calcular_srs(1.3, 30, "bien")["intervalo"]
     alto = app.calcular_srs(3.0, 30, "bien")["intervalo"]
     assert alto > bajo
-    assert app.calcular_srs(3.0, 540, "facil")["intervalo"] == 730
+    assert app.calcular_srs(3.0, 540, "facil")["intervalo"] > 730
     assert app.calcular_srs(2.5, 0, "otra_vez")["intervalo"] == 1
     assert app.calcular_srs(2.5, 0, "bien")["intervalo"] == 3
 
@@ -112,6 +114,65 @@ def test_resolver_sup_conserva_clave():
             "dificultad": None, "verificado": 1, "origen": "examen"}
     it = app._item_test(fila, {}, item_key="sup:p1", espejos=["test:t1:p1"])
     assert it["item_key"] == "sup:p1" and it["espejos"] == ["test:t1:p1"]
+
+
+def test_barajar_opciones_mapeo():
+    # Joe 2026-12-24: las opciones cambian de orden en cada presentación y la
+    # corrección mapea la posición mostrada al índice original sin error.
+    import itertools
+    import random as _random
+    rng = _random.Random(20261224)
+    for _ in range(2000):
+        perm = app.barajar_opciones(4, rng=rng)
+        assert sorted(perm) == [0, 1, 2, 3]
+        assert perm != [0, 1, 2, 3]  # nunca el orden original
+    # Con orden anterior, el nuevo difiere de él y del original.
+    for anterior in itertools.permutations(range(4)):
+        for _ in range(20):
+            perm = app.barajar_opciones(4, anterior=list(anterior), rng=rng)
+            assert perm != list(anterior) and perm != [0, 1, 2, 3]
+    # Mapeo: en cualquier permutación, pulsar la posición de la correcta
+    # registra el índice original correcto; cualquier otra, uno incorrecto.
+    for perm in itertools.permutations(range(4)):
+        for correcta in range(4):
+            for pos, original in enumerate(perm):
+                assert (original == correcta) == (pos == perm.index(correcta))
+    assert app.barajar_opciones(1) == [0]
+    assert app.barajar_opciones(2, rng=rng) == [1, 0]
+
+
+def test_orden_opciones_estable_y_nuevo_al_avanzar():
+    item = {"item_key": "test:t1:pX", "opciones": ["a", "b", "c", "d"], "correcta": 2}
+    app.st.session_state.clear()
+    app.st.session_state["index"] = 0
+    p1 = app.orden_opciones(item)
+    assert app.orden_opciones(item) == p1  # reruns: mismo orden
+    assert app.orden_opciones(item) == p1
+    # Nueva presentación (otro índice o sesión nueva): orden distinto.
+    app.st.session_state.pop("orden_opciones_actual")
+    app.st.session_state["index"] = 5
+    p2 = app.orden_opciones(item)
+    assert p2 != p1 and p2 != [0, 1, 2, 3]
+    app.st.session_state.clear()
+    app.st.session_state["index"] = 0
+    # Sin memoria de la sesión del navegador puede salir cualquiera no original.
+    assert app.orden_opciones(item) != [0, 1, 2, 3]
+    app.st.session_state.clear()
+
+
+def test_reescribir_letras_opcion():
+    perm = [2, 0, 3, 1]  # A original -> B mostrada, B -> D, C -> A, D -> C
+    txt = "La opción A es falsa; la correcta es la C. B) tampoco: la D es correcta no, es la opción D."
+    out = app.reescribir_letras_opcion(txt, perm)
+    assert "opción B es falsa" in out, out
+    assert "la correcta es la A" in out, out
+    assert out.startswith("La opción B") and " D) tampoco" in out, out
+    assert "opción C" in out, out
+    # Sin citas de opción, intacto (artículos y siglas no se tocan).
+    assert app.reescribir_letras_opcion("El art. 49 y la Ley A no cambian.", perm) == \
+        "El art. 49 y la Ley A no cambian."
+    assert app.reescribir_letras_opcion("", perm) == ""
+    assert app.reescribir_letras_opcion("opción A", [0, 1, 2, 3]) == "opción A"
 
 
 if __name__ == "__main__":

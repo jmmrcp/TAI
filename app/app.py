@@ -32,12 +32,12 @@ if BASE_DIR.name == "app":
     BASE_DIR = BASE_DIR.parent  # Sube un nivel si el script está en la subcarpeta /app
 DB_PATH = Path(os.environ.get("OPOSICION_DB", BASE_DIR / "oposicion.db"))
 
-# Constantes SRS (variante SM-2; revisión técnica 2026-12-23)
+# Constantes SRS (variante SM-2; revisión técnica 2026-12-23, variante de Joe 2026-12-24)
 # El intervalo crece con el ease del ítem, no con un factor fijo: «bien» multiplica
-# por el ease y «fácil» por el ease con bonificación. «Difícil» nunca alarga el
-# intervalo: lo mantiene o lo acorta. Tope de 730 días para no perder progresión.
+# por el ease y «fácil» por el ease con bonificación. «Difícil» mantiene el intervalo
+# (ni alarga ni acorta). Sin tope de intervalo: por encima del último escalón humano
+# el intervalo sigue creciendo con el ease. Los dominados reaparecen al vencer.
 INTERVALOS_HUMANOS = [1, 2, 3, 5, 7, 10, 14, 21, 30, 45, 60, 90, 120, 180, 270, 365, 540, 730]
-INTERVALO_MAX = INTERVALOS_HUMANOS[-1]
 DELTA_EASE = {"otra_vez": -0.20, "dificil": -0.15, "bien": 0.00, "facil": +0.15}
 BONUS_FACIL = 1.3
 EASE_MIN = 1.3
@@ -698,7 +698,9 @@ def redondear_intervalo(raw):
     for v in INTERVALOS_HUMANOS:
         if v >= raw:
             return v
-    return INTERVALOS_HUMANOS[-1]
+    # Sin tope (variante de Joe 2026-12-24): pasado el último escalón humano
+    # se conserva el valor calculado, redondeado al alza a días enteros.
+    return int(raw) if raw == int(raw) else int(raw) + 1
 
 
 def calcular_estado(intervalo, respuesta):
@@ -712,28 +714,27 @@ def calcular_estado(intervalo, respuesta):
 
 
 def calcular_srs(ease, intervalo, respuesta):
-    """Motor SRS puro y comprobable, separado en sus piezas (revisión 2026-12-23):
+    """Motor SRS puro y comprobable, separado en sus piezas (revisión 2026-12-23;
+    variante de Joe 2026-12-24):
     evaluación → facilidad (ease) → intervalo → dominio (estado) → programación (due).
 
     - «otra_vez»: vuelve a 1 día.
-    - «dificil»: nunca alarga; baja al escalón humano anterior desde 5 días.
+    - «dificil»: mantiene el intervalo, ni alarga ni acorta (solo baja el ease).
     - «bien»: intervalo × ease. «facil»: intervalo × ease × BONUS_FACIL.
-    El ease interviene por fin en el cálculo, como en SM-2.
+    - Sin tope de intervalo. El ease interviene en el cálculo, como en SM-2.
     """
     nuevo_ease = max(EASE_MIN, min(EASE_MAX, (ease or 2.5) + DELTA_EASE[respuesta]))
     base = intervalo if intervalo and intervalo > 0 else 1
     if respuesta == "otra_vez":
         nuevo_intervalo = 1
     elif respuesta == "dificil":
-        # Escala al escalón humano anterior (o se mantiene en los cortos):
-        # jamás por encima del intervalo que ya tenía.
-        menores = [v for v in INTERVALOS_HUMANOS if v < base]
-        nuevo_intervalo = menores[-1] if base >= 5 and menores else base
+        # Variante de Joe 2026-12-24: el intervalo se mantiene tal cual.
+        nuevo_intervalo = base
     elif respuesta == "bien":
         nuevo_intervalo = redondear_intervalo(base * nuevo_ease)
     else:  # facil
         nuevo_intervalo = redondear_intervalo(base * nuevo_ease * BONUS_FACIL)
-    nuevo_intervalo = max(1, min(INTERVALO_MAX, nuevo_intervalo))
+    nuevo_intervalo = max(1, nuevo_intervalo)  # sin tope (variante 2026-12-24)
     return {
         "ease": nuevo_ease,
         "intervalo": nuevo_intervalo,
@@ -836,7 +837,7 @@ def stats_globales():
                COALESCE(SUM(s.estado = 'en-progreso'), 0) AS prog,
                COALESCE(SUM(s.estado = 'por-aprender'), 0) AS porap,
                COALESCE(SUM(s.estado = 'sin-empezar'), 0) AS nuevo,
-               COALESCE(SUM(s.estado IN ('por-aprender', 'en-progreso') AND s.due <= ?), 0) AS repasos,
+               COALESCE(SUM(s.estado IN ('por-aprender', 'en-progreso', 'dominado') AND s.due <= ?), 0) AS repasos,
                COALESCE(SUM(s.veces_acertada), 0) AS ac,
                COALESCE(SUM(s.veces_fallada), 0) AS fa
         {SRS_FROM} WHERE 1 = 1 {srs_filtro()}
@@ -887,7 +888,7 @@ def listar_bloques_temas():
                COALESCE(SUM(s.estado = 'en-progreso'), 0) AS n_prog,
                COALESCE(SUM(s.estado = 'por-aprender'), 0) AS n_porap,
                COALESCE(SUM(s.estado = 'sin-empezar'), 0) AS n_nuevo,
-               COALESCE(SUM(s.estado IN ('por-aprender', 'en-progreso') AND s.due <= ?), 0) AS n_hoy
+               COALESCE(SUM(s.estado IN ('por-aprender', 'en-progreso', 'dominado') AND s.due <= ?), 0) AS n_hoy
         FROM temas t LEFT JOIN {srs_filtrado()} s ON s.tema_id = t.id
         GROUP BY t.id ORDER BY t.numero
     """, (hoy_iso(),))
@@ -1079,7 +1080,7 @@ def cargar_items_srs_hoy(limite=30):
     """Repasos vencidos primero; el hueco que quede se rellena con nuevos, respetando el cupo diario."""
     claves = [r[0] for r in consulta(f"""
         SELECT s.item_key {SRS_FROM}
-        WHERE s.estado IN ('por-aprender', 'en-progreso') AND s.due <= ? {srs_filtro()}
+        WHERE s.estado IN ('por-aprender', 'en-progreso', 'dominado') AND s.due <= ? {srs_filtro()}
         ORDER BY s.due, RANDOM() LIMIT ?""", (hoy_iso(), limite))]
     hueco = min(limite - len(claves), max(0, nuevos_por_dia() - nuevos_introducidos_hoy()))
     if hueco > 0:
@@ -1300,7 +1301,8 @@ def validar_cloze(item):
 # ============================================================
 
 CLAVES_SESION = ["items", "index", "modo", "aciertos", "fallos", "errores", "titulo_sesion",
-                 "respuesta_actual", "mostrar_reverso", "cloze_res", "ultimo_intervalo", "marcas"]
+                 "respuesta_actual", "mostrar_reverso", "cloze_res", "ultimo_intervalo", "marcas",
+                 "orden_opciones_actual"]
 
 
 def limpiar_sesion():
@@ -1338,7 +1340,8 @@ def responder(item, respuesta):
 
 def _avanzar():
     st.session_state["index"] += 1
-    for k in ("respuesta_actual", "mostrar_reverso", "cloze_res", "ultimo_intervalo"):
+    for k in ("respuesta_actual", "mostrar_reverso", "cloze_res", "ultimo_intervalo",
+              "orden_opciones_actual"):
         st.session_state.pop(k, None)
     if st.session_state["index"] >= len(st.session_state["items"]):
         st.session_state["modo"] = "resumen"
@@ -1424,6 +1427,74 @@ def tags_pregunta(item):
     return "".join(f'<span class="tag {c}">{esc(t)}</span>' for t, c in tags)
 
 
+def barajar_opciones(n, anterior=None, rng=None):
+    """Permutación de presentación de las opciones (Joe, 2026-12-24): cada vez que
+    una pregunta se presenta, sus opciones salen en un orden aleatorio distinto
+    del original —y distinto del de su presentación anterior si hay margen— para
+    no recordar la posición de la correcta. Devuelve los índices originales en
+    el orden en que se muestran; la corrección sigue comparando índices
+    originales, así que el mapeo no puede fallar."""
+    if n <= 1:
+        return list(range(n))
+    rng = rng or random
+    identidad = list(range(n))
+    for _ in range(50):
+        perm = identidad[:]
+        rng.shuffle(perm)
+        if perm != identidad and perm != anterior:
+            return perm
+    # n=2 solo admite el orden invertido; si «anterior» era ese, se repite.
+    perm = identidad[1:] + identidad[:1]
+    return perm
+
+
+def orden_opciones(item):
+    """Orden de presentación estable mientras se responde esta pregunta: se fija
+    en el estado de sesión al presentarla y no se rebaraja en cada rerun de
+    Streamlit. Al avanzar o empezar otra sesión se genera uno nuevo, distinto
+    del último que tuvo esta misma pregunta en esta sesión del navegador."""
+    n = len(item["opciones"])
+    clave = f"{st.session_state.get('index', 0)}:{item['item_key']}"
+    actual = st.session_state.get("orden_opciones_actual")
+    if actual and actual.get("clave") == clave and len(actual.get("perm", [])) == n:
+        return actual["perm"]
+    ultimos = st.session_state.setdefault("ultimo_orden_opciones", {})
+    perm = barajar_opciones(n, anterior=ultimos.get(item["item_key"]))
+    ultimos[item["item_key"]] = perm
+    st.session_state["orden_opciones_actual"] = {"clave": clave, "perm": perm}
+    return perm
+
+
+def reescribir_letras_opcion(texto, perm):
+    """Reescribe en la explicación las letras que citan opciones («opción A»,
+    «la B)», «A) ...») para que correspondan al orden mostrado, no al original.
+    Solo toca citas inequívocas de opción; el resto del texto queda intacto."""
+    if not texto or perm == list(range(len(perm))):
+        return texto
+    # índice original -> letra mostrada
+    letra = {orig: chr(65 + pos) for pos, orig in enumerate(perm)}
+    patron = re.compile(
+        r"(?P<pre>\b(?:opci[óo]n|opciones|respuesta|alternativa|distractora?s?)\s+)"
+        r"(?P<l1>[A-D])\b"
+        r"|(?<![A-Za-zÁÉÍÓÚÜÑ])(?P<l2>[A-D])(?=\))"
+        r"|(?P<pre3>\bla\s+)(?P<l3>[A-D])(?=\s+es\s+(?:la\s+)?correcta\b)"
+        r"|(?P<l4>[A-D])(?=\s+es\s+(?:la\s+)?correcta\b)"
+        r"|(?P<pre5>\bcorrecta\s+es\s+la\s+)(?P<l5>[A-D])\b",
+        re.IGNORECASE)
+
+    def sub(m):
+        for nombre in ("l1", "l2", "l3", "l4", "l5"):
+            if m.group(nombre):
+                orig = ord(m.group(nombre).upper()) - 65
+                if orig not in letra:
+                    return m.group(0)
+                pre = m.group("pre") or m.group("pre3") or m.group("pre5") or ""
+                return pre + letra[orig]
+        return m.group(0)
+
+    return patron.sub(sub, str(texto))
+
+
 def render_pregunta_test(item):
     st.markdown(
         f'<div class="hoja"><div>{tags_pregunta(item)}</div>'
@@ -1435,9 +1506,11 @@ def render_pregunta_test(item):
     correcta = item["correcta"]
     ya = "respuesta_actual" in st.session_state
     elegida = st.session_state.get("respuesta_actual")
+    perm = orden_opciones(item)
 
-    for i, opcion in enumerate(opciones):
-        letra = chr(65 + i)
+    for pos, i in enumerate(perm):
+        opcion = opciones[i]
+        letra = chr(65 + pos)
         if ya:
             if i == correcta:
                 clase, nota = "opt ok", "Correcta"
@@ -1451,7 +1524,7 @@ def render_pregunta_test(item):
                 f'<span>{esc(opcion)}</span>{nota_html}</div>', unsafe_allow_html=True)
         else:
             # "A" + espacio largo: el CSS dibuja la letra como un óvalo de hoja de respuestas
-            if st.button(f"{letra} {md_escape(opcion)}", key=f"opt_{item['item_key']}_{i}",
+            if st.button(f"{letra} {md_escape(opcion)}", key=f"opt_{item['item_key']}_{pos}",
                          use_container_width=True):
                 st.session_state["respuesta_actual"] = i
                 responder(item, "bien" if i == correcta else "otra_vez")
@@ -1467,7 +1540,7 @@ def render_pregunta_test(item):
 
         if item.get("explicacion") or item.get("referencia"):
             ref = f'<div class="ref">{esc(item["referencia"])}</div>' if item.get("referencia") else ""
-            expl = esc(item["explicacion"]) if item.get("explicacion") else ""
+            expl = esc(reescribir_letras_opcion(item["explicacion"], perm)) if item.get("explicacion") else ""
             st.markdown(f'<div class="expl">{expl}{ref}</div>', unsafe_allow_html=True)
 
         # Refuerzo: qué repasar del temario (solo al fallar)
