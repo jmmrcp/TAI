@@ -322,6 +322,11 @@ table.tabla td.f { color: var(--muted); font-size: .84rem; white-space: nowrap; 
 [data-testid="stPopoverBody"] { border: 1.5px solid var(--text); border-radius: 8px; }
 [data-testid="stPopoverBody"] label, [data-testid="stPopoverBody"] p, [data-testid="stPopoverBody"] [data-testid="stWidgetLabel"] * { color: var(--text) !important; }
 [data-testid="stPopoverBody"] [data-testid="stCaptionContainer"] * { color: var(--muted) !important; }
+/* Botón Ajustes: fondo y texto del tema, también en oscuro */
+[data-testid="stPopover"] > button { background: var(--surface) !important; color: var(--text) !important;
+    border: 1.5px solid var(--text) !important; }
+[data-testid="stPopover"] > button:hover { background: var(--mark_soft) !important; color: var(--text) !important; }
+[data-testid="stPopover"] > button svg { fill: var(--text) !important; color: var(--text) !important; }
 [data-testid="stNumberInput"] input { color: var(--text) !important; background: var(--surface2) !important; }
 ::placeholder { color: var(--muted) !important; opacity: 1 !important; }
 li[role="option"]:hover, li[aria-selected="true"] { background: var(--mark_soft) !important; }
