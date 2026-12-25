@@ -1858,18 +1858,18 @@ def pantalla_hoy():
                 titular = f"Hoy tocan {plural(s['repasos'], 'repaso', 'repasos')}."
             else:
                 titular = (f"Hoy tocan {plural(s['repasos'], 'repaso', 'repasos')} "
-                           f"y {plural(s['nuevos_hoy'], 'ítem nuevo', 'ítems nuevos')}.")
+                           f"y quedan {plural(s['nuevo'], 'ítem nuevo', 'ítems nuevos')} sin empezar.")
             st.markdown(f'<h1 class="titular">{titular}</h1>'
                         f'<p class="lead">Cupo de nuevos: {s["nuevos_hechos"]} de {nuevos_por_dia()} hoy.</p>',
                         unsafe_allow_html=True)
             with panel("hoy"):
                 st.markdown('<div class="sub">Tamaño de la sesión</div>', unsafe_allow_html=True)
-                n = st.radio("Tamaño", [10, 20, 30, 50], index=1, horizontal=True,
+                n = st.radio("Tamaño", [10, 20, 30, 50, "Todo"], index=1, horizontal=True,
                              label_visibility="collapsed", key="pill_n_rep")
-                n_real = min(n, s["hoy"])
+                n_real = s["hoy"] if n == "Todo" else min(n, s["hoy"])
                 if st.button(f"Empezar repaso de {n_real} ítems", type="primary",
                              use_container_width=True, key="go_repaso"):
-                    if iniciar(cargar_items_srs_hoy(limite=n), "Repaso de hoy"):
+                    if iniciar(cargar_items_srs_hoy(limite=n_real), "Repaso de hoy"):
                         st.rerun()
                     else:
                         st.warning("No hay ítems disponibles ahora mismo.")
