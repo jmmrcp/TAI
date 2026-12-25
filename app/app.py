@@ -385,7 +385,9 @@ JS_ATAJOS = """
         target = btns.filter(function (b) { return txt(b).indexOf(labels[parseInt(k) - 1]) >= 0; })[0];
       }
       if (!target && (k === 'enter' || k === ' ')) {
-        target = btns.filter(function (b) { var s = txt(b); return s.indexOf('Siguiente') >= 0 || s.indexOf('Mostrar reverso') >= 0; })[0];
+        target = d.querySelector('[class*="st-key-sig"] button:not([disabled])')
+          || btns.filter(function (b) { var s = txt(b); return s.indexOf('Siguiente') >= 0 || s.indexOf('Mostrar reverso') >= 0 || s.indexOf('Comprobar') >= 0; })[0];
+        if (ae && ae.blur) ae.blur();
       }
       if (target && !target.disabled) { e.preventDefault(); target.click(); }
     };
