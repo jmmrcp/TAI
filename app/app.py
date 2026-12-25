@@ -323,10 +323,16 @@ table.tabla td.f { color: var(--muted); font-size: .84rem; white-space: nowrap; 
 [data-testid="stPopoverBody"] label, [data-testid="stPopoverBody"] p, [data-testid="stPopoverBody"] [data-testid="stWidgetLabel"] * { color: var(--text) !important; }
 [data-testid="stPopoverBody"] [data-testid="stCaptionContainer"] * { color: var(--muted) !important; }
 /* Botón Ajustes: fondo y texto del tema, también en oscuro */
-[data-testid="stPopover"] > button { background: var(--surface) !important; color: var(--text) !important;
-    border: 1.5px solid var(--text) !important; }
-[data-testid="stPopover"] > button:hover { background: var(--mark_soft) !important; color: var(--text) !important; }
-[data-testid="stPopover"] > button svg { fill: var(--text) !important; color: var(--text) !important; }
+div[data-testid="stPopover"] > div > button, button[data-testid="stPopoverButton"],
+.st-key-ajustes button { background: var(--surface) !important; background-color: var(--surface) !important;
+    color: var(--text) !important; border: 1.5px solid var(--text) !important; }
+div[data-testid="stPopover"] > div > button:hover, button[data-testid="stPopoverButton"]:hover,
+.st-key-ajustes button:hover { background: var(--mark_soft) !important; background-color: var(--mark_soft) !important;
+    color: var(--text) !important; }
+div[data-testid="stPopover"] button svg, button[data-testid="stPopoverButton"] svg,
+.st-key-ajustes button svg { fill: var(--text) !important; color: var(--text) !important; }
+div[data-testid="stPopover"] button p, button[data-testid="stPopoverButton"] p,
+.st-key-ajustes button p { color: var(--text) !important; }
 [data-testid="stNumberInput"] input { color: var(--text) !important; background: var(--surface2) !important; }
 ::placeholder { color: var(--muted) !important; opacity: 1 !important; }
 li[role="option"]:hover, li[aria-selected="true"] { background: var(--mark_soft) !important; }
@@ -2345,7 +2351,7 @@ def barra_superior(en_sesion=False):
                     st.radio("Navegación", PAGINAS, key="pagina", horizontal=True,
                              label_visibility="collapsed", on_change=_nav_cambiada)
         with c3:
-            with st.popover("Ajustes", use_container_width=True):
+            with st.popover("Ajustes", use_container_width=True, key="ajustes"):
                 st.toggle("Modo oscuro", key="oscuro")
                 st.toggle("Solo preguntas verificadas", key="solo_verif",
                           help="Oculta del repaso y de la práctica libre las preguntas sin verificar. "
