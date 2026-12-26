@@ -298,6 +298,11 @@ table.tabla td.f { color: var(--muted); font-size: .84rem; white-space: nowrap; 
     background: var(--mark); filter: brightness(1.05); }
 .stButton > button[kind="primary"]:active { transform: translateY(3px); box-shadow: none; }
 .stButton > button:disabled { opacity: .45; }
+/* Botón de continuar grande y fijo abajo (opción botón, sin depender de Intro) */
+[class*="st-key-sig"] { position: sticky; bottom: .8rem; z-index: 50; }
+[class*="st-key-sig"] > button { min-height: 4.2rem; font-size: 1.25rem; border-width: 2.5px;
+    box-shadow: 0 6px 18px rgba(0,0,0,.28); }
+[class*="st-key-sig"] > button p { font-size: 1.25rem; }
 [class*="st-key-opt_"] button { justify-content: flex-start; text-align: left; padding: .75rem 1rem; border-color: var(--border);
     border-width: 1.5px; min-height: 3rem; }
 [class*="st-key-opt_"] button:hover { border-color: var(--text); }
