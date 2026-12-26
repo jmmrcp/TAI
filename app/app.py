@@ -768,6 +768,32 @@ def calcular_srs(ease, intervalo, respuesta):
     }
 
 
+# Sesión 0 por número de tema (hoja S0-R1-R5): el SRS de una pregunta acertada
+# no vence antes del siguiente R de su tema (Joe, 2026-12-26).
+S0_POR_TEMA = {1: "2026-12-17", 2: "2026-12-28", 3: "2026-12-30", 4: "2027-01-02",
+               10: "2026-12-07", 11: "2026-12-23", 13: "2026-12-21",
+               19: "2026-12-10", 21: "2026-12-26", 30: "2026-12-14"}
+CADENCIA_R = (2, 5, 12, 28, 60)
+
+
+def siguiente_r(item_key):
+    """Fecha del próximo R del tema del ítem, o None si no consta o ya pasó R5."""
+    partes = str(item_key).split(":")
+    if len(partes) < 3 or not partes[1].startswith("tema-"):
+        return None
+    try:
+        numero = int(partes[1].split("-")[1])
+        s0 = date.fromisoformat(S0_POR_TEMA[numero])
+    except (ValueError, KeyError, IndexError):
+        return None
+    hoy = date.today()
+    for dias in CADENCIA_R:
+        fecha = s0 + timedelta(days=dias)
+        if fecha > hoy:
+            return fecha
+    return None
+
+
 def actualizar_srs(item_key, respuesta, espejos=()):
     """Actualiza un ítem del SRS. Devuelve dict con el resultado.
 
@@ -783,6 +809,12 @@ def actualizar_srs(item_key, respuesta, espejos=()):
         return None
 
     calc = calcular_srs(row["ease"], row["intervalo_dias"], respuesta)
+    if respuesta in ("bien", "facil"):
+        fecha_r = siguiente_r(item_key)
+        if fecha_r and fecha_r.isoformat() > calc["due"]:
+            calc["due"] = fecha_r.isoformat()
+            calc["intervalo"] = (fecha_r - date.today()).days
+            calc["estado"] = calcular_estado(calc["intervalo"], respuesta)
     sentencias = [("""
         UPDATE srs_items SET
             ease = ?, intervalo_dias = ?, estado = ?, due = ?,
