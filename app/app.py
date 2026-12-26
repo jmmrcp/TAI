@@ -1563,6 +1563,9 @@ def render_pregunta_test(item):
         else:
             st.markdown(f'<div class="veredicto bad">Incorrecto{sub}</div>', unsafe_allow_html=True)
 
+        if st.button("Siguiente", type="primary", use_container_width=True, key=f"sig_{item['item_key']}"):
+            _avanzar()
+
         if item.get("explicacion") or item.get("referencia"):
             ref = f'<div class="ref">{esc(item["referencia"])}</div>' if item.get("referencia") else ""
             expl = esc(reescribir_letras_opcion(item["explicacion"], perm)) if item.get("explicacion") else ""
@@ -1594,8 +1597,6 @@ def render_pregunta_test(item):
                 html += '</div>'
                 st.markdown(html, unsafe_allow_html=True)
 
-        if st.button("Siguiente", type="primary", use_container_width=True, key=f"sig_{item['item_key']}"):
-            _avanzar()
 
 
 def _frente_dorso(item):
