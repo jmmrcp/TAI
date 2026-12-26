@@ -385,14 +385,20 @@ JS_ATAJOS = """
         target = btns.filter(function (b) { return txt(b).indexOf(labels[parseInt(k) - 1]) >= 0; })[0];
       }
       if (!target && (k === 'enter' || k === ' ')) {
-        target = d.querySelector('[class*="st-key-sig"] button:not([disabled])')
-          || btns.filter(function (b) { var s = txt(b); return s.indexOf('Siguiente') >= 0 || s.indexOf('Mostrar reverso') >= 0 || s.indexOf('Comprobar') >= 0; })[0];
+        target = btns.filter(function (b) { var s = txt(b); return s === 'Siguiente' || s.indexOf('Siguiente') === 0 || s.indexOf('Mostrar reverso') >= 0 || s.indexOf('Saltar') >= 0; })[0]
+          || d.querySelector('button[kind="primary"]:not([disabled])');
         if (ae && ae.blur) ae.blur();
       }
       if (target && !target.disabled) { e.preventDefault(); target.click(); }
     };
     w.__taiKeys = h;
     d.addEventListener('keydown', h, true);
+    var enfocar = function () {
+      var b = Array.prototype.slice.call(d.querySelectorAll('button')).filter(function (x) {
+        return (x.innerText || '').trim() === 'Siguiente' && !x.disabled; })[0];
+      if (b && d.activeElement !== b) b.focus({ preventScroll: true });
+    };
+    enfocar(); setTimeout(enfocar, 300); setTimeout(enfocar, 900);
   } catch (err) {}
 })();
 </script>
