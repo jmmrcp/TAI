@@ -370,8 +370,9 @@ JS_ATAJOS = """
     var h = function (e) {
       var ae = d.activeElement;
       var t = (ae && ae.tagName || '').toLowerCase();
-      if (t === 'input' || t === 'textarea' || t === 'select' || (ae && ae.isContentEditable)
-          || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      var enInput = (t === 'input' || t === 'textarea' || t === 'select' || (ae && ae.isContentEditable));
+      if (enInput && e.key !== 'Enter') return;
       var btns = Array.prototype.slice.call(d.querySelectorAll('button'));
       var txt = function (b) { return (b.innerText || '').trim(); };
       var k = e.key.toLowerCase(), target = null;
