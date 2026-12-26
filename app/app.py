@@ -1787,7 +1787,7 @@ def pantalla_sesion():
             cuerpo()
 
     st.markdown('<div class="atajos" style="text-align:center"><kbd>A</kbd> a <kbd>D</kbd> o <kbd>1</kbd> a <kbd>4</kbd> '
-                'responden, <kbd>Intro</kbd> continúa.</div>', unsafe_allow_html=True)
+                'responden. Para seguir, botón <b>Siguiente</b>.</div>', unsafe_allow_html=True)
     embed_html(JS_ATAJOS, 1)
 
 
