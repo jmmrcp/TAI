@@ -1555,6 +1555,12 @@ def render_pregunta_test(item):
                 responder(item, "bien" if i == correcta else "otra_vez")
                 st.rerun()
 
+    if not ya:
+        # Botón siempre visible bajo la opción D: pasar sin responder (en blanco)
+        if st.button("Siguiente", type="primary", use_container_width=True,
+                     key=f"sigskip_{item['item_key']}"):
+            _avanzar()
+
     if ya:
         prox = texto_intervalo(st.session_state.get("ultimo_intervalo"))
         sub = f"<small>La verás de nuevo {prox}.</small>" if prox else ""
