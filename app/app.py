@@ -324,6 +324,8 @@ table.tabla td.f { color: var(--muted); font-size: .84rem; white-space: nowrap; 
     height: 2.7rem; margin: 0; padding: 0; display: flex; align-items: center; justify-content: center;
     box-sizing: border-box; width: 100%; }
 /* Salir sin terminar: mismo ancho y altura que el reloj, en rojo (Joe, 2026-12-27) */
+[class*="st-key-sim_fin"] button { background: var(--ok_bg) !important; border-color: var(--ok) !important;
+    color: var(--ok_text) !important; font-weight: 800; }
 [class*="st-key-sim_salir"] button { height: 2.7rem; min-height: 2.7rem; margin: 0; padding: 0; width: 100%; box-sizing: border-box; border-color: var(--bad) !important;
     color: var(--bad_text) !important; background: var(--bad_bg) !important; }
 [class*="st-key-salir"] button { border-color: transparent; background: transparent; color: var(--muted); text-decoration: underline; }
@@ -2149,13 +2151,17 @@ def pantalla_simulacro():
                 ss["sim_confirmar"] = False
                 st.rerun()
     else:
-        if st.button("Terminar simulacro", key="sim_fin", use_container_width=True):
-            if respondidas < len(items) or resta > 60:
-                ss["sim_confirmar"] = True
-                st.rerun()
-            else:
-                _sim_terminar()
-                st.rerun()
+        # Ancho de la columna de la pregunta y verde para diferenciarlo
+        # de Salir (rojo) (Joe, 2026-12-27).
+        _, centro_fin, _ = st.columns([1, 3.2, 1])
+        with centro_fin:
+            if st.button("Terminar simulacro", key="sim_fin", use_container_width=True):
+                if respondidas < len(items) or resta > 60:
+                    ss["sim_confirmar"] = True
+                    st.rerun()
+                else:
+                    _sim_terminar()
+                    st.rerun()
 
     st.markdown('<div class="atajos" style="text-align:center"><kbd>A</kbd> a <kbd>D</kbd> o '
                 '<kbd>1</kbd> a <kbd>4</kbd> responden sin corregir. '
