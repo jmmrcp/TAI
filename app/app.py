@@ -320,11 +320,11 @@ table.tabla td.f { color: var(--muted); font-size: .84rem; white-space: nowrap; 
 [class*="elegida"] button { border-color: var(--text) !important; background: var(--mark_soft) !important; box-shadow: inset 0 0 0 1.5px var(--mark); }
 [class*="elegida"] button p::first-letter { background: var(--mark); border-color: var(--text); color: var(--on_mark); }
 .reloj-sim { border: 1.5px solid var(--text); border-radius: 8px; background: var(--surface);
-    text-align: center; font-size: 1.4rem; font-weight: 800; font-variant-numeric: tabular-nums;
-    height: 3.35rem; display: flex; align-items: center; justify-content: center;
+    text-align: center; font-size: 1.2rem; font-weight: 800; font-variant-numeric: tabular-nums;
+    height: 2.7rem; margin: 0; padding: 0; display: flex; align-items: center; justify-content: center;
     box-sizing: border-box; width: 100%; }
 /* Salir sin terminar: mismo ancho y altura que el reloj, en rojo (Joe, 2026-12-27) */
-[class*="st-key-sim_salir"] button { height: 3.35rem; min-height: 3.35rem; width: 100%; box-sizing: border-box; border-color: var(--bad) !important;
+[class*="st-key-sim_salir"] button { height: 2.7rem; min-height: 2.7rem; margin: 0; padding: 0; width: 100%; box-sizing: border-box; border-color: var(--bad) !important;
     color: var(--bad_text) !important; background: var(--bad_bg) !important; }
 [class*="st-key-salir"] button { border-color: transparent; background: transparent; color: var(--muted); text-decoration: underline; }
 [class*="st-key-go_"] button, [class*="st-key-sig_"] button, [class*="st-key-sigc_"] button, [class*="st-key-rev_"] button { min-height: 3.1rem; font-size: 1.05rem; }
@@ -2072,7 +2072,7 @@ def pantalla_simulacro():
     resta = ss["sim_deadline"] - time.time()
 
     # Reloj en el centro de la página (Joe, 2026-12-27): tres tercios.
-    c1, c2, c3 = st.columns([1, 1, 1], vertical_alignment="center")
+    c1, c2, c3 = st.columns([1, 1, 1], gap="small", vertical_alignment="top")
     with c1:
         st.markdown(f'<div class="cuenta"><b>{index + 1}</b> de {len(items)} · '
                     f'{respondidas} respondidas · {len(items) - respondidas} en blanco</div>',
