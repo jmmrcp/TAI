@@ -320,10 +320,11 @@ table.tabla td.f { color: var(--muted); font-size: .84rem; white-space: nowrap; 
 [class*="elegida"] button { border-color: var(--text) !important; background: var(--mark_soft) !important; box-shadow: inset 0 0 0 1.5px var(--mark); }
 [class*="elegida"] button p::first-letter { background: var(--mark); border-color: var(--text); color: var(--on_mark); }
 .reloj-sim { border: 1.5px solid var(--text); border-radius: 8px; background: var(--surface);
-    text-align: center; padding: .35rem .8rem; font-size: 1.4rem; font-weight: 800;
-    font-variant-numeric: tabular-nums; }
+    text-align: center; font-size: 1.4rem; font-weight: 800; font-variant-numeric: tabular-nums;
+    height: 3.35rem; display: flex; align-items: center; justify-content: center;
+    box-sizing: border-box; width: 100%; }
 /* Salir sin terminar: mismo ancho y altura que el reloj, en rojo (Joe, 2026-12-27) */
-[class*="st-key-sim_salir"] button { min-height: 3.35rem; border-color: var(--bad) !important;
+[class*="st-key-sim_salir"] button { height: 3.35rem; min-height: 3.35rem; width: 100%; box-sizing: border-box; border-color: var(--bad) !important;
     color: var(--bad_text) !important; background: var(--bad_bg) !important; }
 [class*="st-key-salir"] button { border-color: transparent; background: transparent; color: var(--muted); text-decoration: underline; }
 [class*="st-key-go_"] button, [class*="st-key-sig_"] button, [class*="st-key-sigc_"] button, [class*="st-key-rev_"] button { min-height: 3.1rem; font-size: 1.05rem; }
@@ -2080,7 +2081,7 @@ def pantalla_simulacro():
         st.markdown(f'<div class="reloj-sim">⏱ <span id="tai-sim-reloj">{_fmt_mmss(resta)}</span></div>',
                     unsafe_allow_html=True)
     with c3:
-        if st.button("Salir sin terminar", key="sim_salir", use_container_width=True):
+        if st.button("Salir", key="sim_salir", use_container_width=True):
             ss["sim_salir_confirmar"] = True
     # Listado arriba como en los demás test (Joe, 2026-12-27): blanco sin
     # contestar, amarillo de la página respondida, gris en blanco explícito,
