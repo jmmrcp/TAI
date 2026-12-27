@@ -233,7 +233,9 @@ h3 { font-size: 1.25rem !important; font-weight: 800 !important; margin: 1.6rem 
 
 /* ---------- Sesión: tira de marcas ---------- */
 .tira { display: flex; gap: 2px; align-items: center; overflow: hidden; }
-.tira i { flex: 1 1 0; height: 12px; min-width: 0; border-radius: 2px; background: var(--surface2); }
+.tira i { flex: 1 1 0; height: 12px; min-width: 0; border-radius: 2px; background: var(--surface); border: 1px solid var(--border); }
+.tira i.resp { background: var(--mark); border-color: var(--mark); }
+.tira i.blanco { background: var(--surface2); }
 .tira i.ok { background: var(--ok); }
 .tira i.bad { background: var(--bad); }
 .tira i.ahora { background: var(--mark); box-shadow: 0 0 0 2px var(--text); }
@@ -2072,6 +2074,20 @@ def pantalla_simulacro():
     with c3:
         if st.button("Salir sin terminar", key="sim_salir", use_container_width=True):
             ss["sim_salir_confirmar"] = True
+    # Listado arriba como en los demás test (Joe, 2026-12-27): blanco sin
+    # contestar, amarillo de la página respondida, gris en blanco explícito,
+    # actual con borde negro.
+    celdas = []
+    for i in range(len(items)):
+        if i == index:
+            clase = "ahora"
+        elif i in respuestas:
+            clase = "resp" if respuestas[i] is not None else "blanco"
+        else:
+            clase = ""
+        celdas.append(f'<i class="{clase}"></i>')
+    st.markdown(f'<div class="tira">{"".join(celdas)}</div>', unsafe_allow_html=True)
+    st.write("")
     if ss.get("sim_salir_confirmar"):
         st.warning("Si sales sin terminar, no se registra nada de este simulacro.")
         ca, cb = st.columns(2)
@@ -2093,41 +2109,20 @@ def pantalla_simulacro():
             letra = chr(65 + pos)
             marca = " · elegida" if elegida == i else ""
             st.button(f"{letra} {md_escape(item['opciones'][i])}{marca}",
-                      key=f"sim_opt_{index}_{pos}", use_container_width=True,
+                      key=f"opt_sim_{index}_{pos}", use_container_width=True,
                       on_click=_sim_responder, args=(index, i))
         # Botón siempre visible bajo la opción D, como en la sesión SRS.
-        cn, cb2 = st.columns(2)
+        cn, cb2, cs = st.columns([1, 3, 1])
         with cn:
-            st.button("Anterior", key="sim_ant", use_container_width=True,
+            st.button("<", key="sim_ant", use_container_width=True,
                       disabled=index == 0, on_click=_sim_ir, args=(max(0, index - 1),))
         with cb2:
-            if index < len(items) - 1:
-                st.button("Siguiente", type="primary", key="sim_sig", use_container_width=True,
-                          on_click=_sim_ir, args=(index + 1,))
-            else:
-                st.button("Siguiente", type="primary", key="sim_sig", use_container_width=True,
-                          disabled=True)
-        st.button("En blanco", key="sim_blanco", use_container_width=True,
-                  on_click=_sim_blanco, args=(index,))
-
-    st.markdown('<div class="sub">Ir a una pregunta</div>'
-                '<div class="nota">● respondida · ○ en blanco · – sin tocar</div>',
-                unsafe_allow_html=True)
-    por_fila = 10
-    for fila in range(0, len(items), por_fila):
-        cols = st.columns(por_fila)
-        for j, col in enumerate(cols):
-            idx = fila + j
-            if idx >= len(items):
-                break
-            if idx in respuestas:
-                simbolo = "●" if respuestas[idx] is not None else "○"
-            else:
-                simbolo = "–"
-            with col:
-                st.button(f"{idx + 1}{simbolo}", key=f"sim_ir_{idx}", use_container_width=True,
-                          type="primary" if idx == index else "secondary",
-                          on_click=_sim_ir, args=(idx,))
+            st.button("En blanco", key="sim_blanco", use_container_width=True,
+                      on_click=_sim_blanco, args=(index,))
+        with cs:
+            st.button(">", type="primary", key="sim_next", use_container_width=True,
+                      disabled=index >= len(items) - 1,
+                      on_click=_sim_ir, args=(min(len(items) - 1, index + 1),))
 
     st.write("")
     if ss.get("sim_confirmar"):
