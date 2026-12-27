@@ -322,6 +322,9 @@ table.tabla td.f { color: var(--muted); font-size: .84rem; white-space: nowrap; 
 .reloj-sim { border: 1.5px solid var(--text); border-radius: 8px; background: var(--surface);
     text-align: center; padding: .35rem .8rem; font-size: 1.4rem; font-weight: 800;
     font-variant-numeric: tabular-nums; }
+/* Salir sin terminar: mismo ancho y altura que el reloj, en rojo (Joe, 2026-12-27) */
+[class*="st-key-sim_salir"] button { min-height: 3.35rem; border-color: var(--bad) !important;
+    color: var(--bad_text) !important; background: var(--bad_bg) !important; }
 [class*="st-key-salir"] button { border-color: transparent; background: transparent; color: var(--muted); text-decoration: underline; }
 [class*="st-key-go_"] button, [class*="st-key-sig_"] button, [class*="st-key-sigc_"] button, [class*="st-key-rev_"] button { min-height: 3.1rem; font-size: 1.05rem; }
 
