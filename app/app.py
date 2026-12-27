@@ -2150,11 +2150,12 @@ def pantalla_simulacro():
         ca, cb = st.columns(2)
         with ca:
             if st.button("Terminar simulacro y corregir", type="primary",
-                         key="sim_fin_si", use_container_width=True):
-                _sim_terminar()
+                         key="sim_terminar_si", use_container_width=True):
+                with st.spinner("Corrigiendo y registrando tus respuestas…"):
+                    _sim_terminar()
                 st.rerun()
         with cb:
-            if st.button("Seguir respondiendo", key="sim_fin_no", use_container_width=True):
+            if st.button("Seguir respondiendo", key="sim_seguir_no", use_container_width=True):
                 ss["sim_confirmar"] = False
                 st.rerun()
     else:
