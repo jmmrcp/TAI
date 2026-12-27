@@ -1395,7 +1395,13 @@ def responder(item, respuesta):
         errores = st.session_state.setdefault("errores", [])
         if not any(e["item_key"] == item["item_key"] for e in errores):
             errores.append(item)
-    st.session_state.setdefault("marcas", []).append("bad" if respuesta == "otra_vez" else "ok")
+    # La marca va en la posición real del ítem (Joe, 2026-12-27): los saltados
+    # en blanco dejan hueco, no desplazan las marcas siguientes al principio.
+    marcas = st.session_state.setdefault("marcas", [])
+    idx = st.session_state.get("index", len(marcas))
+    while len(marcas) <= idx:
+        marcas.append("")
+    marcas[idx] = "bad" if respuesta == "otra_vez" else "ok"
     st.session_state["ultimo_intervalo"] = res["intervalo"] if res else None
     return res
 
@@ -1778,7 +1784,7 @@ def tira_marcas(index, total, marcas):
     """Una marca por ítem: verde acierto, rojo fallo, amarillo el actual."""
     celdas = []
     for i in range(total):
-        if i < len(marcas):
+        if i < len(marcas) and marcas[i]:
             clase = marcas[i]
         elif i == index:
             clase = "ahora"
@@ -1877,7 +1883,7 @@ def pantalla_resumen():
                     f'{aciertos} de {respondidos} bien. Tus respuestas ya están en el repaso espaciado.</p>',
                     unsafe_allow_html=True)
         if marcas:
-            st.markdown(tira_marcas(-1, len(marcas), marcas), unsafe_allow_html=True)
+            st.markdown(tira_marcas(-1, total, marcas), unsafe_allow_html=True)
             st.write("")
         st.button("Volver al inicio", use_container_width=True, key="volver_inicio", on_click=_salir)
 
