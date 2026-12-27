@@ -2067,7 +2067,8 @@ def pantalla_simulacro():
     respondidas = sum(1 for v in respuestas.values() if v is not None)
     resta = ss["sim_deadline"] - time.time()
 
-    c1, c2, c3 = st.columns([5, 2, 2], vertical_alignment="center")
+    # Reloj en el centro de la página (Joe, 2026-12-27): tres tercios.
+    c1, c2, c3 = st.columns([1, 1, 1], vertical_alignment="center")
     with c1:
         st.markdown(f'<div class="cuenta"><b>{index + 1}</b> de {len(items)} · '
                     f'{respondidas} respondidas · {len(items) - respondidas} en blanco</div>',
