@@ -16,6 +16,7 @@ import os
 import random
 import re
 import sqlite3
+import time
 import unicodedata
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -1359,7 +1360,11 @@ def validar_cloze(item):
 
 CLAVES_SESION = ["items", "index", "modo", "aciertos", "fallos", "errores", "titulo_sesion",
                  "respuesta_actual", "mostrar_reverso", "cloze_res", "ultimo_intervalo", "marcas",
-                 "orden_opciones_actual"]
+                 "orden_opciones_actual",
+                 # Simulacro cronometrado (Joe, 2026-12-27)
+                 "sim_respuestas", "sim_perms", "sim_deadline", "sim_inicio", "sim_duracion",
+                 "sim_registrado", "sim_resultado", "sim_confirmar", "sim_salir_confirmar",
+                 "sim_por_tiempo"]
 
 
 def limpiar_sesion():
@@ -1891,6 +1896,309 @@ def pantalla_resumen():
                         '<p class="lead">No has fallado nada en esta sesión.</p>', unsafe_allow_html=True)
 
 
+
+# ============================================================
+# SIMULACRO CRONOMETRADO (Joe, 2026-12-27)
+# Con tiempo y penalización: sin corrección hasta el final,
+# error -1/3, blanco no penaliza. Al terminar se registra en
+# el SRS (acierto «bien», fallo y blanco «otra_vez»: el blanco
+# en examen es una laguna y la telemetría debe verlo).
+# ============================================================
+
+def listar_simulacros():
+    return consulta("""SELECT t.id, t.nombre, t.fecha_generacion,
+                              (SELECT COUNT(*) FROM test_practica_preguntas tp
+                               JOIN preguntas p ON p.id = tp.pregunta_id
+                               WHERE tp.test_id = t.id) AS n_real
+                       FROM tests_practica t WHERE t.scope = 'simulacro'
+                       ORDER BY t.fecha_generacion DESC, t.id DESC""")
+
+
+def iniciar_simulacro(test_id, nombre, minutos):
+    items = cargar_test_preparado(test_id)
+    items = [i for i in items if i and i.get("opciones")]
+    if not items:
+        return False
+    limpiar_sesion()
+    ultimos = st.session_state.setdefault("ultimo_orden_opciones", {})
+    perms = []
+    for it in items:
+        perm = barajar_opciones(len(it["opciones"]), anterior=ultimos.get(it["item_key"]))
+        ultimos[it["item_key"]] = perm
+        perms.append(perm)
+    ahora = time.time()
+    st.session_state.update({
+        "items": items, "index": 0, "modo": "simulacro", "titulo_sesion": nombre,
+        "sim_respuestas": {}, "sim_perms": perms,
+        "sim_inicio": ahora, "sim_duracion": int(minutos * 60),
+        "sim_deadline": ahora + minutos * 60,
+        "sim_registrado": False, "sim_confirmar": False,
+        "sim_salir_confirmar": False, "sim_por_tiempo": False,
+    })
+    return True
+
+
+def _sim_responder(idx, original):
+    st.session_state.setdefault("sim_respuestas", {})[idx] = original
+    st.session_state["sim_confirmar"] = False
+
+
+def _sim_blanco(idx):
+    st.session_state.setdefault("sim_respuestas", {})[idx] = None
+    st.session_state["sim_confirmar"] = False
+
+
+def _sim_ir(idx):
+    st.session_state["index"] = idx
+    st.session_state["sim_confirmar"] = False
+
+
+def _sim_terminar(por_tiempo=False):
+    """Corrige y registra una sola vez; pasa a la pantalla de resultado."""
+    ss = st.session_state
+    if ss.get("sim_registrado"):
+        ss["modo"] = "simulacro_resumen"
+        return
+    items = ss.get("items", [])
+    respuestas = ss.get("sim_respuestas", {})
+    aciertos = fallos = blancos = 0
+    detalle = []
+    for idx, it in enumerate(items):
+        elegida = respuestas.get(idx)
+        if elegida is None:
+            blancos += 1
+            estado = "blanco"
+        elif elegida == it["correcta"]:
+            aciertos += 1
+            estado = "acierto"
+        else:
+            fallos += 1
+            estado = "fallo"
+        detalle.append({"idx": idx, "item": it, "elegida": elegida, "estado": estado,
+                        "perm": ss["sim_perms"][idx]})
+        # Registro SRS: acierto «bien»; fallo y blanco «otra_vez».
+        actualizar_srs(it["item_key"], "bien" if estado == "acierto" else "otra_vez",
+                       it.get("espejos", ()))
+    total = len(items)
+    neta = aciertos - fallos / 3
+    usado = min(ss.get("sim_duracion", 0), max(0, int(time.time() - ss.get("sim_inicio", time.time()))))
+    ss["sim_resultado"] = {
+        "aciertos": aciertos, "fallos": fallos, "blancos": blancos, "total": total,
+        "neta": neta, "sobre50": (neta / total * 50) if total else 0,
+        "usado": usado, "detalle": detalle, "por_tiempo": por_tiempo,
+    }
+    ss["sim_registrado"] = True
+    ss["sim_por_tiempo"] = por_tiempo
+    ss["modo"] = "simulacro_resumen"
+
+
+def _fmt_mmss(segundos):
+    segundos = max(0, int(segundos))
+    return f"{segundos // 60:02d}:{segundos % 60:02d}"
+
+
+def _js_reloj(deadline_epoch):
+    """Cuenta atrás en el navegador; al llegar a 0 pulsa «Terminar simulacro».
+    El servidor también comprueba el deadline en cada interacción."""
+    return f"""
+<script>
+(function () {{
+  try {{
+    var w = window, d = document;
+    try {{ if (window.parent && window.parent.document) {{ w = window.parent; d = w.document; }} }} catch (err) {{}}
+    var deadline = {int(deadline_epoch * 1000)};
+    if (w.__taiSimTimer) clearInterval(w.__taiSimTimer);
+    var tick = function () {{
+      var el = d.getElementById('tai-sim-reloj');
+      var resta = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+      if (el) {{
+        var m = String(Math.floor(resta / 60)).padStart(2, '0');
+        var s = String(resta % 60).padStart(2, '0');
+        el.textContent = m + ':' + s;
+        el.style.color = resta <= 300 ? 'var(--bad)' : '';
+      }}
+      if (resta <= 0) {{
+        clearInterval(w.__taiSimTimer);
+        var btns = Array.prototype.slice.call(d.querySelectorAll('button'));
+        var b = btns.filter(function (x) {{
+          return (x.innerText || '').trim().indexOf('Terminar simulacro') === 0 && !x.disabled;
+        }})[0];
+        if (b) b.click();
+      }}
+    }};
+    tick();
+    w.__taiSimTimer = setInterval(tick, 500);
+  }} catch (err) {{}}
+}})();
+</script>
+"""
+
+
+def pantalla_simulacro():
+    ss = st.session_state
+    items = ss.get("items", [])
+    if not items:
+        limpiar_sesion()
+        st.rerun()
+    # Cierre por tiempo en servidor, en cada interacción.
+    if time.time() >= ss.get("sim_deadline", 0):
+        _sim_terminar(por_tiempo=True)
+        st.rerun()
+    index = min(ss.get("index", 0), len(items) - 1)
+    ss["index"] = index
+    item = items[index]
+    respuestas = ss.setdefault("sim_respuestas", {})
+    perm = ss["sim_perms"][index]
+    respondidas = sum(1 for v in respuestas.values() if v is not None)
+    resta = ss["sim_deadline"] - time.time()
+
+    c1, c2, c3 = st.columns([5, 2, 2], vertical_alignment="center")
+    with c1:
+        st.markdown(f'<div class="cuenta"><b>{index + 1}</b> de {len(items)} · '
+                    f'{respondidas} respondidas · {len(items) - respondidas} en blanco</div>',
+                    unsafe_allow_html=True)
+    with c2:
+        st.markdown(f'<div class="cuenta" style="font-size:1.4rem;font-weight:800">'
+                    f'⏱ <span id="tai-sim-reloj">{_fmt_mmss(resta)}</span></div>',
+                    unsafe_allow_html=True)
+    with c3:
+        if st.button("Salir sin terminar", key="sim_salir", use_container_width=True):
+            ss["sim_salir_confirmar"] = True
+    if ss.get("sim_salir_confirmar"):
+        st.warning("Si sales sin terminar, no se registra nada de este simulacro.")
+        ca, cb = st.columns(2)
+        with ca:
+            if st.button("Salir y no registrar", key="sim_salir_si", use_container_width=True):
+                limpiar_sesion()
+                st.rerun()
+        with cb:
+            if st.button("Seguir con el simulacro", key="sim_salir_no", use_container_width=True):
+                ss["sim_salir_confirmar"] = False
+                st.rerun()
+
+    _, centro, _ = st.columns([1, 3.2, 1])
+    with centro:
+        st.markdown(f'<div class="hoja"><div>{tags_pregunta(item)}</div>'
+                    f'<div class="q">{esc(item["enunciado"])}</div></div>', unsafe_allow_html=True)
+        elegida = respuestas.get(index)
+        for pos, i in enumerate(perm):
+            letra = chr(65 + pos)
+            marca = " · elegida" if elegida == i else ""
+            st.button(f"{letra} {md_escape(item['opciones'][i])}{marca}",
+                      key=f"sim_opt_{index}_{pos}", use_container_width=True,
+                      on_click=_sim_responder, args=(index, i))
+        # Botón siempre visible bajo la opción D, como en la sesión SRS.
+        cn, cb2 = st.columns(2)
+        with cn:
+            st.button("Anterior", key="sim_ant", use_container_width=True,
+                      disabled=index == 0, on_click=_sim_ir, args=(max(0, index - 1),))
+        with cb2:
+            if index < len(items) - 1:
+                st.button("Siguiente", type="primary", key="sim_sig", use_container_width=True,
+                          on_click=_sim_ir, args=(index + 1,))
+            else:
+                st.button("Siguiente", type="primary", key="sim_sig", use_container_width=True,
+                          disabled=True)
+        st.button("En blanco", key="sim_blanco", use_container_width=True,
+                  on_click=_sim_blanco, args=(index,))
+
+    st.markdown('<div class="sub">Ir a una pregunta</div>'
+                '<div class="nota">● respondida · ○ en blanco · – sin tocar</div>',
+                unsafe_allow_html=True)
+    por_fila = 10
+    for fila in range(0, len(items), por_fila):
+        cols = st.columns(por_fila)
+        for j, col in enumerate(cols):
+            idx = fila + j
+            if idx >= len(items):
+                break
+            if idx in respuestas:
+                simbolo = "●" if respuestas[idx] is not None else "○"
+            else:
+                simbolo = "–"
+            with col:
+                st.button(f"{idx + 1}{simbolo}", key=f"sim_ir_{idx}", use_container_width=True,
+                          type="primary" if idx == index else "secondary",
+                          on_click=_sim_ir, args=(idx,))
+
+    st.write("")
+    if ss.get("sim_confirmar"):
+        en_blanco = len(items) - respondidas
+        st.warning(f"Quedan {en_blanco} en blanco y {_fmt_mmss(resta)} de tiempo. "
+                   "Al terminar se corrige con penalización y se registra.")
+        ca, cb = st.columns(2)
+        with ca:
+            if st.button("Terminar simulacro y corregir", type="primary",
+                         key="sim_fin_si", use_container_width=True):
+                _sim_terminar()
+                st.rerun()
+        with cb:
+            if st.button("Seguir respondiendo", key="sim_fin_no", use_container_width=True):
+                ss["sim_confirmar"] = False
+                st.rerun()
+    else:
+        if st.button("Terminar simulacro", key="sim_fin", use_container_width=True):
+            if respondidas < len(items) or resta > 60:
+                ss["sim_confirmar"] = True
+                st.rerun()
+            else:
+                _sim_terminar()
+                st.rerun()
+
+    st.markdown('<div class="atajos" style="text-align:center"><kbd>A</kbd> a <kbd>D</kbd> o '
+                '<kbd>1</kbd> a <kbd>4</kbd> responden sin corregir. '
+                'La corrección llega al terminar.</div>', unsafe_allow_html=True)
+    embed_html(_js_reloj(ss["sim_deadline"]), 1)
+    embed_html(JS_ATAJOS, 1)
+
+
+def pantalla_simulacro_resumen():
+    ss = st.session_state
+    r = ss.get("sim_resultado") or {}
+    if not r:
+        limpiar_sesion()
+        st.rerun()
+    izq, der = st.columns([2, 3], gap="large")
+    with izq:
+        st.markdown(
+            f'<p class="fecha">{esc(ss.get("titulo_sesion", "Simulacro"))}</p>'
+            f'<div class="grande">{num(r["neta"])}<small> / {r["total"]}</small></div>'
+            f'<p class="lead" style="margin-top:.6rem">'
+            f'{"Tiempo agotado. " if r.get("por_tiempo") else ""}'
+            f'{r["aciertos"]} aciertos, {r["fallos"]} fallos y {r["blancos"]} en blanco. '
+            f'Nota neta con penalización de un tercio: {num(r["neta"])} sobre {r["total"]}, '
+            f'equivalente a {num(r["sobre50"])} sobre 50. '
+            f'Tiempo usado: {_fmt_mmss(r["usado"])}. '
+            f'Fallos y blancos quedan registrados en el repaso espaciado.</p>',
+            unsafe_allow_html=True)
+        st.button("Volver al inicio", use_container_width=True,
+                  key="sim_volver", on_click=_salir)
+    with der:
+        mal = [d for d in r["detalle"] if d["estado"] != "acierto"]
+        if not mal:
+            st.markdown('<h3 style="margin-top:0 !important">Sin fallos ni blancos</h3>',
+                        unsafe_allow_html=True)
+        else:
+            st.markdown(f'<h3 style="margin-top:0 !important">Fallos y blancos ({len(mal)})</h3>',
+                        unsafe_allow_html=True)
+            for d in mal:
+                it, perm = d["item"], d["perm"]
+                letra_ok = chr(65 + perm.index(it["correcta"]))
+                if d["elegida"] is None:
+                    tuya = "En blanco"
+                else:
+                    letra_tuya = chr(65 + perm.index(d["elegida"]))
+                    tuya = f"{letra_tuya}) {it['opciones'][d['elegida']]}"
+                expl = reescribir_letras_opcion(it.get("explicacion") or "", perm)
+                st.markdown(
+                    f'<div class="fallo"><div class="t">{d["idx"] + 1}. {esc(it["enunciado"])}</div>'
+                    f'<div class="m">Tu respuesta: {esc(tuya)}<br>'
+                    f'<b>Correcta: {letra_ok}) {esc(it["opciones"][it["correcta"]])}</b>'
+                    + (f'<br>{esc(expl)}' if expl else "")
+                    + (f'<br><small>{esc(it["referencia"])}</small>' if it.get("referencia") else "")
+                    + '</div></div>', unsafe_allow_html=True)
+
+
 # ============================================================
 # PÁGINA: HOY
 # ============================================================
@@ -1998,6 +2306,7 @@ TIPOS_PRACTICA = {
     "examen": "Exámenes oficiales",
     "supuesto": "Supuestos prácticos",
     "preparado": "Tests preparados",
+    "simulacro": "Simulacros",
     "debiles": "Puntos débiles",
 }
 DESC_PRACTICA = {
@@ -2008,6 +2317,7 @@ DESC_PRACTICA = {
     "examen": "Convocatorias anteriores, en el orden original.",
     "supuesto": "Cada supuesto con su enunciado al lado.",
     "preparado": "Tests ya generados en la base de datos.",
+    "simulacro": "Cronometrado, sin corrección hasta el final, error −1/3 y blanco sin penalizar.",
     "debiles": "Lo que has fallado o marcado como difícil.",
 }
 
@@ -2097,11 +2407,42 @@ def pantalla_practicar():
         st.markdown(f'<div class="sub">{TIPOS_PRACTICA[tipo]}</div><div class="nota">{DESC_PRACTICA[tipo]}</div>',
                     unsafe_allow_html=True)
         ambito, dificultad, procedencia = ("todo", None), None, None
-        if tipo == "preparado":
+        if tipo == "simulacro":
+            simulacros = listar_simulacros()
+            if not simulacros:
+                st.info("Todavía no hay simulacros preparados.")
+                return
+            mapa = {}
+            for t in simulacros:
+                nombre = t["nombre"] or etiqueta_test_preparado(t)
+                mapa[f"{nombre} · {t['n_real']} preguntas"] = t
+            sel = st.selectbox("Simulacro", list(mapa), key="prac_simulacro")
+            elegido = mapa[sel]
+            n_preg = elegido["n_real"]
+            ritmos = {
+                f"Ritmo examen · 1,2 min/pregunta ({round(n_preg * 1.2)} min)": 1.2,
+                f"Más holgado · 1,5 min/pregunta ({round(n_preg * 1.5)} min)": 1.5,
+                f"Con calma · 2 min/pregunta ({round(n_preg * 2)} min)": 2.0,
+                f"Exigente · 1 min/pregunta ({n_preg} min)": 1.0,
+            }
+            ritmo = st.radio("Tiempo", list(ritmos), key="prac_sim_ritmo")
+            minutos = n_preg * ritmos[ritmo]
+            st.caption("Siempre con tiempo: al llegar a cero se termina y se corrige solo. "
+                       "Puedes cambiar respuestas y dejar en blanco hasta terminar.")
+            if st.button("Empezar simulacro", type="primary", use_container_width=True,
+                         key="go_simulacro"):
+                nombre = elegido["nombre"] or etiqueta_test_preparado(elegido)
+                if iniciar_simulacro(elegido["id"], nombre, minutos):
+                    st.rerun()
+                st.warning("Ese simulacro no tiene preguntas cargadas.")
+            return
+        elif tipo == "preparado":
             tests = consulta("""SELECT t.*, (SELECT COUNT(*) FROM test_practica_preguntas tp
                                               JOIN preguntas p ON p.id = tp.pregunta_id
                                               WHERE tp.test_id = t.id) AS n_real
-                                FROM tests_practica t ORDER BY t.fecha_generacion DESC, t.id DESC""")
+                                FROM tests_practica t
+                                WHERE COALESCE(t.scope, '') <> 'simulacro'
+                                ORDER BY t.fecha_generacion DESC, t.id DESC""")
             if not tests:
                 st.info("Todavía no hay tests preparados.")
                 return
@@ -2449,7 +2790,7 @@ def main():
     ss.setdefault("nuevos_dia", 20)
 
     modo = ss.get("modo")
-    barra_superior(en_sesion=modo in ("sesion", "resumen"))
+    barra_superior(en_sesion=modo in ("sesion", "resumen", "simulacro", "simulacro_resumen"))
     ss["_pagina"] = ss["pagina"]
     inyectar_tema()
 
@@ -2457,6 +2798,10 @@ def main():
         pantalla_sesion()
     elif modo == "resumen":
         pantalla_resumen()
+    elif modo == "simulacro":
+        pantalla_simulacro()
+    elif modo == "simulacro_resumen":
+        pantalla_simulacro_resumen()
     else:
         {
             PAGINAS[0]: pantalla_hoy,
