@@ -1249,7 +1249,12 @@ def cargar_test_preparado(test_id):
         JOIN test_practica_preguntas tp ON tp.pregunta_id = p.id
         WHERE tp.test_id = ? ORDER BY tp.numero
     """, (test_id,))
-    return _items_tests(filas)
+    items = _items_tests(filas)
+    # Joe, 2026-12-27: se reciben de la DB, se barajan, se contestan en ese
+    # orden y los resultados vuelven por el id de cada pregunta (item_key),
+    # nunca por posición. Cada intento, un orden distinto.
+    random.shuffle(items)
+    return items
 
 
 def contar_disponibles(tipo, ambito, dificultad, procedencia=None):
@@ -2473,7 +2478,7 @@ def pantalla_practicar():
             disponibles = next(t["n_real"] for t in tests if t["id"] == test_id)
             items_fn = lambda n: cargar_test_preparado(test_id)
             titulo, ordenado = "Test preparado", True
-            st.caption("El test preparado se hace entero, tal como se generó.")
+            st.caption("El test preparado se hace entero, con las preguntas barajadas en cada intento.")
         elif tipo == "examen":
             examenes = listar_examenes()
             mapa = {f"TAI {etiqueta_examen(e['anio'], e['modelo'])}": e for e in examenes}
