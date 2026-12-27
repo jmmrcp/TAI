@@ -317,6 +317,11 @@ table.tabla td.f { color: var(--muted); font-size: .84rem; white-space: nowrap; 
 [class*="st-key-opt_"] button p::first-letter { font-weight: 800; font-size: .9rem; border: 1.5px solid var(--muted); border-radius: 999px;
     padding: .05rem .7rem; margin-right: .5rem; color: var(--muted); }
 [class*="st-key-opt_"] button:hover p::first-letter { background: var(--mark); border-color: var(--text); color: var(--on_mark); }
+[class*="elegida"] button { border-color: var(--text) !important; background: var(--mark_soft) !important; box-shadow: inset 0 0 0 1.5px var(--mark); }
+[class*="elegida"] button p::first-letter { background: var(--mark); border-color: var(--text); color: var(--on_mark); }
+.reloj-sim { border: 1.5px solid var(--text); border-radius: 8px; background: var(--surface);
+    text-align: center; padding: .35rem .8rem; font-size: 1.4rem; font-weight: 800;
+    font-variant-numeric: tabular-nums; }
 [class*="st-key-salir"] button { border-color: transparent; background: transparent; color: var(--muted); text-decoration: underline; }
 [class*="st-key-go_"] button, [class*="st-key-sig_"] button, [class*="st-key-sigc_"] button, [class*="st-key-rev_"] button { min-height: 3.1rem; font-size: 1.05rem; }
 
@@ -2068,8 +2073,7 @@ def pantalla_simulacro():
                     f'{respondidas} respondidas · {len(items) - respondidas} en blanco</div>',
                     unsafe_allow_html=True)
     with c2:
-        st.markdown(f'<div class="cuenta" style="font-size:1.4rem;font-weight:800">'
-                    f'⏱ <span id="tai-sim-reloj">{_fmt_mmss(resta)}</span></div>',
+        st.markdown(f'<div class="reloj-sim">⏱ <span id="tai-sim-reloj">{_fmt_mmss(resta)}</span></div>',
                     unsafe_allow_html=True)
     with c3:
         if st.button("Salir sin terminar", key="sim_salir", use_container_width=True):
@@ -2107,9 +2111,9 @@ def pantalla_simulacro():
         elegida = respuestas.get(index)
         for pos, i in enumerate(perm):
             letra = chr(65 + pos)
-            marca = " · elegida" if elegida == i else ""
-            st.button(f"{letra} {md_escape(item['opciones'][i])}{marca}",
-                      key=f"opt_sim_{index}_{pos}", use_container_width=True,
+            sufijo = "_elegida" if elegida == i else ""
+            st.button(f"{letra} {md_escape(item['opciones'][i])}",
+                      key=f"opt_sim_{index}_{pos}{sufijo}", use_container_width=True,
                       on_click=_sim_responder, args=(index, i))
         # Botón siempre visible bajo la opción D, como en la sesión SRS.
         cn, cb2, cs = st.columns([1, 3, 1])
