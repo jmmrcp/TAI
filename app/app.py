@@ -1609,10 +1609,12 @@ def render_pregunta_test(item):
         if st.button("Siguiente", type="primary", use_container_width=True, key=f"sig_{item['item_key']}"):
             _avanzar()
 
-        if item.get("explicacion") or item.get("referencia"):
-            ref = f'<div class="ref">{esc(item["referencia"])}</div>' if item.get("referencia") else ""
-            expl = esc(reescribir_letras_opcion(item["explicacion"], perm)) if item.get("explicacion") else ""
-            st.markdown(f'<div class="expl">{expl}{ref}</div>', unsafe_allow_html=True)
+        # Joe, 2026-12-27: si acierta no se muestra la solución; la explicación
+        # solo en incorrectas. La referencia (átomo/programa/respaldo) no se
+        # muestra nunca: es trazabilidad interna, no material de estudio.
+        if elegida != correcta and item.get("explicacion"):
+            expl = esc(reescribir_letras_opcion(item["explicacion"], perm))
+            st.markdown(f'<div class="expl">{expl}</div>', unsafe_allow_html=True)
 
         # Refuerzo: qué repasar del temario (solo al fallar)
         if elegida is not None and elegida != correcta:
@@ -2195,7 +2197,6 @@ def pantalla_simulacro_resumen():
                     f'<div class="m">Tu respuesta: {esc(tuya)}<br>'
                     f'<b>Correcta: {letra_ok}) {esc(it["opciones"][it["correcta"]])}</b>'
                     + (f'<br>{esc(expl)}' if expl else "")
-                    + (f'<br><small>{esc(it["referencia"])}</small>' if it.get("referencia") else "")
                     + '</div></div>', unsafe_allow_html=True)
 
 
