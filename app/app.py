@@ -70,7 +70,7 @@ PALETAS = {
         "ok": "#1E8E4E", "ok_bg": "#DDF3E6", "ok_text": "#146B3A",
         "bad": "#C93A2E", "bad_bg": "#FBE3E0", "bad_text": "#A12A20",
         "warn": "#B26A00", "warn_bg": "#FFEACB",
-        "margen": "#E9B7B1",
+        "margen": "#CDD5CF",
         "scheme": "light",
     },
     "oscuro": {
@@ -80,7 +80,7 @@ PALETAS = {
         "ok": "#62D48D", "ok_bg": "#1A3A28", "ok_text": "#7FE0A3",
         "bad": "#FF8F80", "bad_bg": "#432220", "bad_text": "#FF9F92",
         "warn": "#FFC45C", "warn_bg": "#43361A",
-        "margen": "#5B3A38",
+        "margen": "#34493F",
         "scheme": "dark",
     },
 }
@@ -313,7 +313,8 @@ table.tabla td.f { color: var(--muted); font-size: .84rem; white-space: nowrap; 
 [class*="st-key-opt_"] button [data-testid="stMarkdownContainer"], [class*="st-key-opt_"] button p {
     display: block !important; white-space: normal !important; overflow: visible !important; text-overflow: clip !important;
     -webkit-line-clamp: unset !important; -webkit-box-orient: initial !important; width: 100%; }
-[class*="st-key-opt_"] button p { text-align: left; font-weight: 400; font-size: 1.03rem; line-height: 1.45; }
+[class*="st-key-opt_"] button p { text-align: left; font-weight: 400; font-size: 1.03rem; line-height: 1.45;
+    padding-left: 3.1rem; text-indent: -3.1rem; }
 [class*="st-key-opt_"] button p::first-letter { font-weight: 800; font-size: .9rem; border: 1.5px solid var(--muted); border-radius: 999px;
     padding: .05rem .7rem; margin-right: .5rem; color: var(--muted); }
 [class*="st-key-opt_"] button:hover p::first-letter { background: var(--mark); border-color: var(--text); color: var(--on_mark); }
@@ -324,9 +325,10 @@ table.tabla td.f { color: var(--muted); font-size: .84rem; white-space: nowrap; 
     height: 2.7rem; margin: 0; padding: 0; display: flex; align-items: center; justify-content: center;
     box-sizing: border-box; width: 100%; }
 /* Salir sin terminar: mismo ancho y altura que el reloj, en rojo (Joe, 2026-12-27) */
-[class*="st-key-sim_fin"] button { background: var(--ok_bg) !important; border-color: var(--ok) !important;
+[class*="st-key-sim_fin"] button { background: var(--ok_bg) !important; border: 2px solid var(--ok) !important;
     color: var(--ok_text) !important; font-weight: 800; }
-[class*="st-key-sim_salir"] button { height: 2.7rem; min-height: 2.7rem; margin: 0; padding: 0; width: 100%; box-sizing: border-box; border-color: var(--bad) !important;
+[class*="st-key-sim_salir"] button { height: 2.7rem; min-height: 2.7rem; margin: 0; padding: 0; width: 100%; box-sizing: border-box; }
+[class*="st-key-sim_salir"] button:hover { border-color: var(--bad) !important;
     color: var(--bad_text) !important; background: var(--bad_bg) !important; }
 [class*="st-key-salir"] button { border-color: transparent; background: transparent; color: var(--muted); text-decoration: underline; }
 [class*="st-key-go_"] button, [class*="st-key-sig_"] button, [class*="st-key-sigc_"] button, [class*="st-key-rev_"] button { min-height: 3.1rem; font-size: 1.05rem; }
@@ -2080,7 +2082,7 @@ def pantalla_simulacro():
                     f'{respondidas} respondidas · {len(items) - respondidas} en blanco</div>',
                     unsafe_allow_html=True)
     with c2:
-        st.markdown(f'<div class="reloj-sim">⏱ <span id="tai-sim-reloj">{_fmt_mmss(resta)}</span></div>',
+        st.markdown(f'<div class="reloj-sim">⏱&nbsp;&nbsp;<span id="tai-sim-reloj">{_fmt_mmss(resta)}</span></div>',
                     unsafe_allow_html=True)
     with c3:
         if st.button("Salir", key="sim_salir", use_container_width=True):
