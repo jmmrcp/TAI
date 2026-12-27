@@ -2007,6 +2007,27 @@ def _sim_terminar(por_tiempo=False):
         # Registro SRS: acierto «bien»; fallo y blanco «otra_vez».
         actualizar_srs(it["item_key"], "bien" if estado == "acierto" else "otra_vez",
                        it.get("espejos", ()))
+    # Detalle del intento en la DB (Joe, 2026-12-27): qué se eligió en cada
+    # pregunta, para la corrección forense. Sin esto, el dato se pierde.
+    try:
+        conn = get_conn()
+        attempt_id = "sim-" + time.strftime("%Y-%m-%d-%H%M%S")
+        sentencias = [("CREATE TABLE IF NOT EXISTS simulacro_intentos ("
+                       "attempt_id TEXT NOT NULL, fecha TEXT NOT NULL, "
+                       "pregunta_id TEXT NOT NULL, item_key TEXT, estado TEXT NOT NULL, "
+                       "elegida TEXT, correcta TEXT, "
+                       "PRIMARY KEY (attempt_id, pregunta_id))", ())]
+        for d in detalle:
+            it, perm = d["item"], d["perm"]
+            letra_e = chr(65 + perm.index(d["elegida"])) if d["elegida"] is not None else None
+            letra_c = chr(65 + perm.index(it["correcta"]))
+            sentencias.append((
+                "INSERT OR REPLACE INTO simulacro_intentos VALUES (?,?,?,?,?,?,?)",
+                (attempt_id, hoy_iso(), it.get("pregunta_id") or it["item_key"],
+                 it["item_key"], d["estado"], letra_e, letra_c)))
+        ejecutar_lote(conn, sentencias)
+    except Exception:
+        pass
     total = len(items)
     neta = aciertos - fallos / 3
     usado = min(ss.get("sim_duracion", 0), max(0, int(time.time() - ss.get("sim_inicio", time.time()))))
