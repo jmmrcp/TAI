@@ -1614,9 +1614,11 @@ def render_pregunta_test(item):
             # "A" + espacio largo: el CSS dibuja la letra como un óvalo de hoja de respuestas
             if st.button(f"{letra} {md_escape(opcion)}", key=f"opt_{item['item_key']}_{pos}",
                          use_container_width=True):
-                st.session_state["respuesta_actual"] = i
+                # Joe, 2026-12-28: pulsar A-D selecciona y avanza solo,
+                # sin tener que pulsar «Siguiente».
                 responder(item, "bien" if i == correcta else "otra_vez")
-                st.rerun()
+                st.toast("Correcto" if i == correcta else "Incorrecto")
+                _avanzar()
 
     if not ya:
         # Botón siempre visible bajo la opción D: pasar sin responder (en blanco)
@@ -1859,7 +1861,7 @@ def pantalla_sesion():
             cuerpo()
 
     st.markdown('<div class="atajos" style="text-align:center"><kbd>A</kbd> a <kbd>D</kbd> o <kbd>1</kbd> a <kbd>4</kbd> '
-                'responden. Para seguir, botón <b>Siguiente</b>.</div>', unsafe_allow_html=True)
+                'responden y avanzan solos.</div>', unsafe_allow_html=True)
     embed_html(JS_ATAJOS, 1)
 
 
