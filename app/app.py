@@ -229,10 +229,12 @@ h3 { font-size: 1.25rem !important; font-weight: 800 !important; margin: 1.6rem 
     z-index: 9999; pointer-events: none; text-align: center;
     font-family: var(--display); font-weight: 800; font-size: 2rem;
     padding: 1.4rem 3.6rem; border-radius: 14px; border: 3px solid;
-    box-shadow: 6px 6px 0 rgba(0,0,0,.3);
+    box-shadow: 6px 6px 0 rgba(0,0,0,.16);
     animation: cartel-salir 2s ease forwards !important; }
-.cartel.ok { background: var(--ok_bg); border-color: var(--ok); color: var(--ok_text); }
-.cartel.bad { background: var(--bad_bg); border-color: var(--bad); color: var(--bad_text); }
+/* tonos pastel propios del cartel (Joe, 2026-12-30): fondo claro y texto
+   oscuro, legibles igual en claro y en oscuro */
+.cartel.ok { background: #DDF2E4; border-color: #A9D9BC; color: #2F6B47; }
+.cartel.bad { background: #FBE3E1; border-color: #F0BCB8; color: #8C3B35; }
 @keyframes cartel-salir { 0%, 75% { opacity: 1; } 100% { opacity: 0; visibility: hidden; } }
 .expl { border-left: 4px solid var(--mark); padding: .3rem 0 .3rem 1rem; line-height: 1.6; margin: 0 0 1rem 0; }
 .expl .ref { color: var(--muted); font-size: .9rem; margin-top: .4rem; }
