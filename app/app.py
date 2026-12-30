@@ -222,16 +222,18 @@ h3 { font-size: 1.25rem !important; font-weight: 800 !important; margin: 1.6rem 
 .veredicto small { font-family: var(--cuerpo); font-weight: 400; margin-left: .6rem; }
 .veredicto.ok { color: var(--ok_text); }
 .veredicto.bad { color: var(--bad_text); }
-/* cartel de corrección: centrado arriba, sin tapar pregunta ni opciones */
-.cartel { position: fixed; top: 4.6rem; left: 50%; transform: translateX(-50%);
+/* cartel de corrección: ventana superpuesta centrada en pantalla, aunque
+   tape la pregunta; se elimina a los 2 segundos (Joe, 2026-12-30) */
+.cartel { position: fixed; top: 50%; left: 50%;
+    transform: translate(-50%, -50%);
     z-index: 9999; pointer-events: none; text-align: center;
-    font-family: var(--display); font-weight: 800; font-size: 1.25rem;
-    padding: .7rem 2.2rem; border-radius: 10px; border: 2px solid;
-    box-shadow: 4px 4px 0 rgba(0,0,0,.25);
-    animation: cartel-salir 2.8s ease forwards !important; }
+    font-family: var(--display); font-weight: 800; font-size: 2rem;
+    padding: 1.4rem 3.6rem; border-radius: 14px; border: 3px solid;
+    box-shadow: 6px 6px 0 rgba(0,0,0,.3);
+    animation: cartel-salir 2s ease forwards !important; }
 .cartel.ok { background: var(--ok_bg); border-color: var(--ok); color: var(--ok_text); }
 .cartel.bad { background: var(--bad_bg); border-color: var(--bad); color: var(--bad_text); }
-@keyframes cartel-salir { 0%, 72% { opacity: 1; } 100% { opacity: 0; visibility: hidden; } }
+@keyframes cartel-salir { 0%, 75% { opacity: 1; } 100% { opacity: 0; visibility: hidden; } }
 .expl { border-left: 4px solid var(--mark); padding: .3rem 0 .3rem 1rem; line-height: 1.6; margin: 0 0 1rem 0; }
 .expl .ref { color: var(--muted); font-size: .9rem; margin-top: .4rem; }
 .repaso { border-left: 4px solid var(--warn, #d4a017); padding: .3rem 0 .3rem 1rem; line-height: 1.5; margin: 0 0 1rem 0; background: color-mix(in srgb, var(--warn, #d4a017) 8%, transparent); border-radius: 0 6px 6px 0; }
@@ -1594,10 +1596,11 @@ def reescribir_letras_opcion(texto, perm):
 
 
 def cartel_correccion():
-    """Cartel «Correcto»/«Incorrecto» centrado (Joe, 2026-12-30): sustituye
-    al toast de Streamlit, que salía arriba a la derecha sin color. Se
-    guarda en sesión al responder, se pinta una sola vez en la pantalla
-    siguiente y se desvanece solo por CSS."""
+    """Cartel «Correcto»/«Incorrecto» en ventana superpuesta centrada en
+    pantalla, aunque tape la pregunta, y eliminado a los 2 segundos
+    (Joe, 2026-12-30). Se guarda en sesión al responder, se pinta una
+    sola vez en la pantalla siguiente y desaparece solo por CSS, sin
+    bloquear clics (pointer-events: none)."""
     tipo = st.session_state.pop("cartel_correccion", None)
     if tipo in ("ok", "bad"):
         texto = "Correcto" if tipo == "ok" else "Incorrecto"
