@@ -222,6 +222,16 @@ h3 { font-size: 1.25rem !important; font-weight: 800 !important; margin: 1.6rem 
 .veredicto small { font-family: var(--cuerpo); font-weight: 400; margin-left: .6rem; }
 .veredicto.ok { color: var(--ok_text); }
 .veredicto.bad { color: var(--bad_text); }
+/* cartel de corrección: centrado arriba, sin tapar pregunta ni opciones */
+.cartel { position: fixed; top: 4.6rem; left: 50%; transform: translateX(-50%);
+    z-index: 9999; pointer-events: none; text-align: center;
+    font-family: var(--display); font-weight: 800; font-size: 1.25rem;
+    padding: .7rem 2.2rem; border-radius: 10px; border: 2px solid;
+    box-shadow: 4px 4px 0 rgba(0,0,0,.25);
+    animation: cartel-salir 2.8s ease forwards !important; }
+.cartel.ok { background: var(--ok_bg); border-color: var(--ok); color: var(--ok_text); }
+.cartel.bad { background: var(--bad_bg); border-color: var(--bad); color: var(--bad_text); }
+@keyframes cartel-salir { 0%, 72% { opacity: 1; } 100% { opacity: 0; visibility: hidden; } }
 .expl { border-left: 4px solid var(--mark); padding: .3rem 0 .3rem 1rem; line-height: 1.6; margin: 0 0 1rem 0; }
 .expl .ref { color: var(--muted); font-size: .9rem; margin-top: .4rem; }
 .repaso { border-left: 4px solid var(--warn, #d4a017); padding: .3rem 0 .3rem 1rem; line-height: 1.5; margin: 0 0 1rem 0; background: color-mix(in srgb, var(--warn, #d4a017) 8%, transparent); border-radius: 0 6px 6px 0; }
@@ -1583,6 +1593,18 @@ def reescribir_letras_opcion(texto, perm):
     return patron.sub(sub, str(texto))
 
 
+def cartel_correccion():
+    """Cartel «Correcto»/«Incorrecto» centrado (Joe, 2026-12-30): sustituye
+    al toast de Streamlit, que salía arriba a la derecha sin color. Se
+    guarda en sesión al responder, se pinta una sola vez en la pantalla
+    siguiente y se desvanece solo por CSS."""
+    tipo = st.session_state.pop("cartel_correccion", None)
+    if tipo in ("ok", "bad"):
+        texto = "Correcto" if tipo == "ok" else "Incorrecto"
+        st.markdown(f'<div class="cartel {tipo}" role="status">{texto}</div>',
+                    unsafe_allow_html=True)
+
+
 def render_pregunta_test(item):
     st.markdown(
         f'<div class="hoja"><div>{tags_pregunta(item)}</div>'
@@ -1617,7 +1639,7 @@ def render_pregunta_test(item):
                 # Joe, 2026-12-28: pulsar A-D selecciona y avanza solo,
                 # sin tener que pulsar «Siguiente».
                 responder(item, "bien" if i == correcta else "otra_vez")
-                st.toast("Correcto" if i == correcta else "Incorrecto")
+                st.session_state["cartel_correccion"] = "ok" if i == correcta else "bad"
                 _avanzar()
 
     if not ya:
@@ -1817,6 +1839,7 @@ def tira_marcas(index, total, marcas):
 
 
 def pantalla_sesion():
+    cartel_correccion()
     items = st.session_state["items"]
     index = st.session_state["index"]
     total = len(items)
@@ -1888,6 +1911,7 @@ def cabecera(titulo, sub=""):
 
 
 def pantalla_resumen():
+    cartel_correccion()
     ss = st.session_state
     total = len(ss.get("items", []))
     aciertos, fallos = ss.get("aciertos", 0), ss.get("fallos", 0)
