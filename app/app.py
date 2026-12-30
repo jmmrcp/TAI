@@ -235,6 +235,7 @@ h3 { font-size: 1.25rem !important; font-weight: 800 !important; margin: 1.6rem 
    oscuro, legibles igual en claro y en oscuro */
 .cartel.ok { background: #DDF2E4; border-color: #A9D9BC; color: #2F6B47; }
 .cartel.bad { background: #FBE3E1; border-color: #F0BCB8; color: #8C3B35; }
+.cartel.blank { background: #FBF0D9; border-color: #EBD29A; color: #7A5A00; }
 @keyframes cartel-salir { 0%, 75% { opacity: 1; } 100% { opacity: 0; visibility: hidden; } }
 .expl { border-left: 4px solid var(--mark); padding: .3rem 0 .3rem 1rem; line-height: 1.6; margin: 0 0 1rem 0; }
 .expl .ref { color: var(--muted); font-size: .9rem; margin-top: .4rem; }
@@ -1604,8 +1605,8 @@ def cartel_correccion():
     sola vez en la pantalla siguiente y desaparece solo por CSS, sin
     bloquear clics (pointer-events: none)."""
     tipo = st.session_state.pop("cartel_correccion", None)
-    if tipo in ("ok", "bad"):
-        texto = "Correcto" if tipo == "ok" else "Incorrecto"
+    if tipo in ("ok", "bad", "blank"):
+        texto = {"ok": "Correcto", "bad": "Incorrecto", "blank": "En blanco"}[tipo]
         st.markdown(f'<div class="cartel {tipo}" role="status">{texto}</div>',
                     unsafe_allow_html=True)
 
@@ -1648,9 +1649,13 @@ def render_pregunta_test(item):
                 _avanzar()
 
     if not ya:
-        # Botón siempre visible bajo la opción D: pasar sin responder (en blanco)
+        # Botón siempre visible bajo la opción D: pasar sin responder (en
+        # blanco). Joe, 2026-12-30: el blanco se registra como «otra_vez»
+        # en el SRS, igual que un fallo y como ya hacía el simulacro.
         if st.button("Siguiente", type="primary", use_container_width=True,
                      key=f"sigskip_{item['item_key']}"):
+            responder(item, "otra_vez")
+            st.session_state["cartel_correccion"] = "blank"
             _avanzar()
 
     if ya:
