@@ -1772,7 +1772,9 @@ def render_cloze(item):
                 html_q += esc(valor)
             else:
                 n_huecos += 1
-                html_q += f'<span class="blank">{n_huecos}</span>'
+                # Joe, 2026-12-30: el hueco se ve como rayas «____», nunca
+                # con su número ni con la respuesta.
+                html_q += '<span class="blank">____</span>'
         if not n_huecos:
             html_q = esc(item["texto"])
         st.markdown(
