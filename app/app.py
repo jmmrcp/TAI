@@ -44,7 +44,7 @@ BONUS_FACIL = 1.3
 EASE_MIN = 1.3
 EASE_MAX = 3.0
 
-PAGINAS = ["Hoy", "Practicar", "Temario", "Material", "Progreso"]
+PAGINAS = ["Hoy", "Practicar", "Temario", "Puntos débiles", "Progreso"]
 DIAS = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
          "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
@@ -2730,7 +2730,7 @@ def pantalla_temario():
 
 
 # ============================================================
-# PÁGINA: MATERIAL (cuadros y esquemas)
+# PÁGINA: PUNTOS DÉBILES (fallos, lagunas, cuadros y esquemas)
 # ============================================================
 
 def html_mermaid(codigo, oscuro):
@@ -2746,9 +2746,94 @@ def html_mermaid(codigo, oscuro):
     </script></body>"""
 
 
-def pantalla_material():
-    cabecera("Material", "Cuadros de datos y esquemas para estudiar con calma.")
-    tab_c, tab_e = st.tabs(["Cuadros", "Esquemas"])
+def _fallos(hoy=False):
+    """Fallos (otra_vez) por concepto desde el historial SRS, sin examen oficial
+    (preguntas con origen nulo) hasta finalizar el temario."""
+    cond = "AND h.fecha = date('now', 'localtime')" if hoy else ""
+    filas = consulta(f"""
+        SELECT i.concepto_id, c.nombre AS concepto, t.numero AS tema_numero,
+               t.titulo AS tema_titulo, i.tipo, i.item_key,
+               COUNT(*) AS veces, MAX(h.fecha) AS ultima,
+               SUM(i.veces_fallada) AS falladas, SUM(i.veces_acertada) AS acertadas,
+               MIN(i.due) AS due
+        FROM srs_historial h
+        JOIN srs_items i ON i.item_key = h.item_key
+        LEFT JOIN conceptos c ON c.id = i.concepto_id
+        LEFT JOIN temas t ON t.id = i.tema_id
+        WHERE h.respuesta = 'otra_vez' {cond}
+        GROUP BY i.concepto_id, i.tema_id
+        ORDER BY veces DESC, ultima DESC""")
+    preguntas = {q["id"]: q for q in consulta(
+        "SELECT id, enunciado, explicacion, color, origen FROM preguntas")}
+    salida = []
+    for f in filas:
+        q = preguntas.get(str(f["item_key"]).rsplit(":", 1)[-1]) if f["tipo"] == "test" else None
+        if q is not None and not q.get("origen"):
+            continue  # examen oficial: fuera hasta finalizar el temario
+        f = dict(f)
+        f["enunciado"] = (q or {}).get("enunciado")
+        f["explicacion"] = (q or {}).get("explicacion")
+        f["color"] = (q or {}).get("color")
+        salida.append(f)
+    return salida
+
+
+def _tarjeta_fallo(f, hoy=False):
+    color = (f.get("color") or "").lower()
+    borde, fondo = (("#F9CE3F", "#FFFBEA") if color == "naranja"
+                    else ("#7FB0E0", "#F4F9FF") if color == "azul"
+                    else ("#D7E2F0", "#F8FAFD"))
+    nombre = f.get("concepto") or f.get("concepto_id") or "Sin concepto"
+    tema = f'Tema {f["tema_numero"]} · {f["tema_titulo"]}' if f.get("tema_numero") else ""
+    marca = f'● {color} · ' if color in ("naranja", "azul") else ""
+    veces = f'{f["veces"]} {"vez hoy" if hoy and f["veces"] == 1 else "veces hoy" if hoy else "fallos"}'
+    cuerpo = ""
+    if f.get("enunciado"):
+        cuerpo += f'<p style="margin:8px 0"><strong>Pregunta:</strong> {esc(f["enunciado"])}</p>'
+    if f.get("explicacion"):
+        cuerpo += f'<p style="margin:8px 0">{esc(f["explicacion"])}</p>'
+    else:
+        cuerpo += ('<p style="margin:8px 0">Sin explicación registrada todavía: '
+                   'la corrección ampliada llega en el resumen de fallos de la noche.</p>')
+    st.markdown(
+        f'<div style="border-left:5px solid {borde};background:{fondo};'
+        f'padding:14px 16px;border-radius:0 8px 8px 0;margin-bottom:14px">'
+        f'<div style="font-size:.85rem;font-weight:700;text-transform:uppercase">{esc(nombre)} '
+        f'<span style="font-weight:400;text-transform:none">{marca}{veces} · '
+        f'último fallo {esc(f.get("ultima") or "")} · retesteo {esc(f.get("due") or "")}</span></div>'
+        f'<div style="font-size:.85rem;opacity:.75">{esc(tema)}</div>{cuerpo}</div>',
+        unsafe_allow_html=True)
+
+
+def pantalla_puntos_debiles():
+    cabecera("Puntos débiles", "Tus fallos y lagunas, para el resumen antes de dormir.")
+    hoy = _fallos(hoy=True)
+    todos = _fallos()
+    cifras_hoy = consulta("""SELECT respuesta, COUNT(*) AS n FROM srs_historial
+                             WHERE fecha = date('now', 'localtime') GROUP BY respuesta""")
+    bien = next((c["n"] for c in cifras_hoy if c["respuesta"] == "bien"), 0)
+    otra = next((c["n"] for c in cifras_hoy if c["respuesta"] == "otra_vez"), 0)
+    st.markdown(
+        f'<div class="cifras"><div><b>{bien}</b><span>bien hoy</span></div>'
+        f'<div><b>{otra}</b><span>otra vez hoy</span></div>'
+        f'<div><b>{len(todos)}</b><span>conceptos débiles</span></div></div>',
+        unsafe_allow_html=True)
+    tab_h, tab_t, tab_c, tab_e = st.tabs(
+        ["Fallos de hoy", "Puntos débiles", "Cuadros", "Esquemas"])
+
+    with tab_h:
+        if not hoy:
+            st.info("Hoy no hay fallos todavía. El resumen de la noche llega por correo a las 21:10.")
+        for f in hoy:
+            _tarjeta_fallo(f, hoy=True)
+
+    with tab_t:
+        if not todos:
+            st.info("Sin puntos débiles registrados todavía.")
+        for f in todos[:60]:
+            _tarjeta_fallo(f)
+        if len(todos) > 60:
+            st.caption(f"Y {len(todos) - 60} conceptos más, ordenados por número de fallos.")
 
     with tab_c:
         cuadros = consulta("""SELECT cu.*, t.numero AS tema_numero FROM cuadros cu
@@ -2917,7 +3002,7 @@ def main():
             PAGINAS[0]: pantalla_hoy,
             PAGINAS[1]: pantalla_practicar,
             PAGINAS[2]: pantalla_temario,
-            PAGINAS[3]: pantalla_material,
+            PAGINAS[3]: pantalla_puntos_debiles,
             PAGINAS[4]: pantalla_progreso,
         }[ss["pagina"]]()
 
