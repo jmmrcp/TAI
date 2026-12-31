@@ -1259,15 +1259,27 @@ def cargar_cuadros(ambito, limite, cuadro_id=None):
     return [_item_cuadro(f) for f in filas]
 
 
-def cargar_test_preparado(test_id):
-    filas = consulta(SQL_PREG + """
+def cargar_test_preparado(test_id, n=40):
+    # Definición 2026-12-30 (contrato §11): cada administración sirve 40
+    # preguntas priorizando no vistas; el resto del banco queda en reserva,
+    # sin ver, para repasos y segundas vueltas. No se hace entero.
+    filas = consulta("""
+        SELECT p.id AS pregunta_id, p.tema_id, p.concepto_id, p.enunciado, p.opciones, p.correcta,
+               p.explicacion, p.referencia, p.dificultad, p.verificado, p.origen,
+               COALESCE(i.estado, 'sin-empezar') AS srs_estado
+        FROM preguntas p
         JOIN test_practica_preguntas tp ON tp.pregunta_id = p.id
+        LEFT JOIN srs_items i ON i.item_key = 'test:' || p.tema_id || ':' || p.id
         WHERE tp.test_id = ? ORDER BY tp.numero
     """, (test_id,))
-    items = _items_tests(filas)
-    # Joe, 2026-12-27: se reciben de la DB, se barajan, se contestan en ese
-    # orden y los resultados vuelven por el id de cada pregunta (item_key),
-    # nunca por posición. Cada intento, un orden distinto.
+    no_vistas = [f for f in filas if f["srs_estado"] == "sin-empezar"]
+    vistas = [f for f in filas if f["srs_estado"] != "sin-empezar"]
+    random.shuffle(no_vistas)
+    random.shuffle(vistas)
+    elegidas = (no_vistas + vistas)[:n]
+    items = _items_tests(elegidas)
+    # Joe, 2026-12-27: se barajan, se contestan en ese orden y los
+    # resultados vuelven por el id de cada pregunta (item_key).
     random.shuffle(items)
     return items
 
@@ -1772,9 +1784,7 @@ def render_cloze(item):
                 html_q += esc(valor)
             else:
                 n_huecos += 1
-                # Joe, 2026-12-30: el hueco se ve como rayas «____», nunca
-                # con su número ni con la respuesta.
-                html_q += '<span class="blank">____</span>'
+                html_q += f'<span class="blank">{n_huecos}</span>'
         if not n_huecos:
             html_q = esc(item["texto"])
         st.markdown(
@@ -2535,10 +2545,12 @@ def pantalla_practicar():
                 mapa[etiqueta_test_preparado(t)] = t["id"]
             sel = st.selectbox("Test", list(mapa))
             test_id = mapa[sel]
-            disponibles = next(t["n_real"] for t in tests if t["id"] == test_id)
-            items_fn = lambda n: cargar_test_preparado(test_id)
+            banco = next(t["n_real"] for t in tests if t["id"] == test_id)
+            disponibles = min(40, banco)
+            items_fn = lambda n: cargar_test_preparado(test_id, n)
             titulo, ordenado = "Test preparado", True
-            st.caption("El test preparado se hace entero, con las preguntas barajadas en cada intento.")
+            st.caption(f"Se sirven {disponibles} preguntas priorizando no vistas, barajadas; "
+                       f"las {banco - disponibles} restantes del banco quedan en reserva.")
         elif tipo == "examen":
             examenes = listar_examenes()
             mapa = {f"TAI {etiqueta_examen(e['anio'], e['modelo'])}": e for e in examenes}
@@ -2617,7 +2629,8 @@ def pantalla_practicar():
 
         if ordenado:
             n = disponibles
-            st.caption(f"{disponibles} preguntas, en el orden original.")
+            if tipo != "preparado":
+                st.caption(f"{disponibles} preguntas, en el orden original.")
         else:
             tope = min(50, disponibles)
             if tope > 5:
