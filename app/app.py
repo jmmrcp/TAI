@@ -1784,7 +1784,7 @@ def render_cloze(item):
                 html_q += esc(valor)
             else:
                 n_huecos += 1
-                html_q += f'<span class="blank">{n_huecos}</span>'
+                html_q += '<span class="blank">____</span>'
         if not n_huecos:
             html_q = esc(item["texto"])
         st.markdown(
