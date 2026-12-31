@@ -2730,20 +2730,8 @@ def pantalla_temario():
 
 
 # ============================================================
-# PÁGINA: PUNTOS DÉBILES (fallos, lagunas, cuadros y esquemas)
+# PÁGINA: PUNTOS DÉBILES (fallos y lagunas)
 # ============================================================
-
-def html_mermaid(codigo, oscuro):
-    p = PALETAS["oscuro" if oscuro else "claro"]
-    tema = "dark" if oscuro else "neutral"
-    return f"""
-    <body style="margin:0;background:{p['surface']};color:{p['text']};font-family:'Atkinson Hyperlegible',system-ui,sans-serif">
-    <pre class="mermaid" style="background:{p['surface']};white-space:pre">{html.escape(codigo)}</pre>
-    <script type="module">
-      import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs';
-      mermaid.initialize({{startOnLoad: false, theme: '{tema}'}});
-      await mermaid.run({{ querySelector: '.mermaid' }});
-    </script></body>"""
 
 
 def _fallos(hoy=False):
@@ -2818,8 +2806,7 @@ def pantalla_puntos_debiles():
         f'<div><b>{otra}</b><span>otra vez hoy</span></div>'
         f'<div><b>{len(todos)}</b><span>conceptos débiles</span></div></div>',
         unsafe_allow_html=True)
-    tab_h, tab_t, tab_c, tab_e = st.tabs(
-        ["Fallos de hoy", "Puntos débiles", "Cuadros", "Esquemas"])
+    tab_h, tab_t = st.tabs(["Fallos de hoy", "Puntos débiles"])
 
     with tab_h:
         if not hoy:
@@ -2834,44 +2821,6 @@ def pantalla_puntos_debiles():
             _tarjeta_fallo(f)
         if len(todos) > 60:
             st.caption(f"Y {len(todos) - 60} conceptos más, ordenados por número de fallos.")
-
-    with tab_c:
-        cuadros = consulta("""SELECT cu.*, t.numero AS tema_numero FROM cuadros cu
-                              LEFT JOIN temas t ON t.id = cu.tema_id ORDER BY cu.tema_id, cu.id""")
-        if not cuadros:
-            st.info("No hay cuadros todavía.")
-        for cu in cuadros:
-            cols = _parse_json(cu["columnas"], [])
-            filas = consulta("SELECT * FROM cuadro_filas WHERE cuadro_id = ? ORDER BY id", (cu["id"],))
-            cab = "".join(f"<th>{esc(nombre_columna(c))}</th>" for c in cols) + "<th>Fuente</th>"
-            cuerpo = ""
-            for f in filas:
-                v = _parse_json(f["valores"], {})
-                cuerpo += "<tr>" + "".join(f"<td>{esc(v.get(c, ''))}</td>" for c in cols) \
-                          + f'<td class="f">{esc(f["fuente"] or "")}</td></tr>'
-            st.markdown(f"### {cu['titulo']}")
-            if cu["tema_numero"]:
-                st.caption(f"Tema {cu['tema_numero']}")
-            st.markdown(f'<div class="tabla-wrap"><table class="tabla"><thead><tr>{cab}</tr></thead>'
-                        f'<tbody>{cuerpo}</tbody></table></div>', unsafe_allow_html=True)
-            st.write("")
-            if st.button(f"Memorizar este cuadro ({len(filas)} filas)", key=f"mem_{cu['id']}"):
-                if iniciar(cargar_cuadros(("todo", None), 50, cuadro_id=cu["id"]), cu["titulo"]):
-                    st.rerun()
-
-    with tab_e:
-        esquemas = consulta("""SELECT e.*, t.titulo AS tema_titulo FROM esquemas e
-                               LEFT JOIN temas t ON t.id = e.tema_id ORDER BY e.id""")
-        if not esquemas:
-            st.info("No hay esquemas todavía.")
-        for e in esquemas:
-            st.markdown(f"### {e['tema_titulo'] or e['id']}")
-            if e["formato"] in ("mindmap", "mermaid", "flowchart", "graph"):
-                st.mermaid_chart(e["contenido"])
-            else:
-                st.markdown(e["contenido"])
-            with st.expander("Ver código fuente"):
-                st.code(e["contenido"], language="text")
 
 
 # ============================================================
