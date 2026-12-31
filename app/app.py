@@ -882,8 +882,33 @@ def solo_verificadas():
     return bool(st.session_state.get("solo_verif", True))
 
 
-def nuevos_por_dia():
-    return int(st.session_state.get("nuevos_dia", 20))
+# Joe, 2026-12-31: los ítems nuevos del día son los de los test que tocan
+# ese día (test preparado con «repaso dd/mm/aaaa» = hoy), incluidos los
+# elementos de repaso vencidos. No hay cupo genérico diario.
+# Exámenes oficiales a cero: sin repasos ni prácticas de examen hasta
+# finalizar el temario.
+EXAMENES_OFICIALES_ACTIVOS = False
+ORIGEN_ELABORADA = "('ingesta-inicial', 'tai-test')"
+
+
+def tests_que_tocan_hoy():
+    """Tests preparados cuyo repaso toca hoy, por la fecha de su nombre."""
+    hoy = date.today().strftime("%d/%m/%Y")
+    return [r["id"] for r in consulta(
+        "SELECT id, nombre FROM tests_practica WHERE COALESCE(scope, '') <> 'simulacro'")
+        if r["nombre"] and r["nombre"].rstrip().endswith(hoy)]
+
+
+def claves_nuevos_hoy():
+    """Sin-empezar de los test que tocan hoy, hasta 40 servidas por test."""
+    claves = []
+    for test_id in tests_que_tocan_hoy():
+        claves += [r[0] for r in consulta(f"""
+            SELECT s.item_key {SRS_FROM}
+            JOIN test_practica_preguntas tp ON tp.pregunta_id = pv.id AND tp.test_id = ?
+            WHERE s.estado = 'sin-empezar' {srs_filtro()}
+            ORDER BY RANDOM() LIMIT 40""", (test_id,))]
+    return claves
 
 
 PID_SQL = ("CASE s.tipo WHEN 'test' THEN substr(s.item_key, 7 + length(s.tema_id)) "
@@ -892,13 +917,14 @@ SRS_FROM = f"FROM srs_items s LEFT JOIN preguntas pv ON pv.id = {PID_SQL}"
 
 
 def srs_filtro():
-    # Repaso R: solo preguntas de test (elaboradas y de examen) de temas
-    # activos. Flashcards/cloze/cuadro quedan para prácticas; las de examen
-    # solo entran si su tema está activo.
+    # Repaso R: solo preguntas elaboradas de temas activos.
+    # Flashcards/cloze/cuadro quedan para prácticas. Exámenes oficiales a
+    # cero (Joe, 2026-12-31): fuera de repasos hasta finalizar el temario.
     f = (" AND s.tipo = 'test'"
-         " AND s.tema_id IN (SELECT id FROM temas WHERE activo = 1)")
+         " AND s.tema_id IN (SELECT id FROM temas WHERE activo = 1)"
+         f" AND pv.origen IN {ORIGEN_ELABORADA}")
     if solo_verificadas():
-        f += " AND (pv.id IS NULL OR pv.verificado = 1)"
+        f += " AND pv.verificado = 1"
     return f
 
 
@@ -932,8 +958,7 @@ def stats_globales():
     """, (hoy,))[0])
     s["hechas_hoy"] = consulta("SELECT COUNT(*) FROM srs_historial WHERE fecha = ?", (hoy,))[0][0]
     s["nuevos_hechos"] = nuevos_introducidos_hoy()
-    s["cupo_nuevos"] = max(0, nuevos_por_dia() - s["nuevos_hechos"])
-    s["nuevos_hoy"] = min(s["cupo_nuevos"], s["nuevo"])
+    s["nuevos_hoy"] = len(claves_nuevos_hoy())
     s["hoy"] = s["repasos"] + s["nuevos_hoy"]
     # Precisión desde el historial de respuestas, no de los contadores
     # acumulados por ítem (que cuentan «difícil» como fallo y mezclan espejos).
@@ -1165,27 +1190,22 @@ def resolver_items(keys):
 
 
 def cargar_items_srs_hoy(limite=30):
-    """Repasos vencidos primero; el hueco que quede se rellena con nuevos, respetando el cupo diario."""
+    """Repasos vencidos más los ítems nuevos de los test que tocan hoy."""
     claves = [r[0] for r in consulta(f"""
         SELECT s.item_key {SRS_FROM}
         WHERE s.estado IN ('por-aprender', 'en-progreso', 'dominado') AND s.due <= ? {srs_filtro()}
         ORDER BY s.due, RANDOM() LIMIT ?""", (hoy_iso(), limite))]
-    hueco = min(limite - len(claves), max(0, nuevos_por_dia() - nuevos_introducidos_hoy()))
+    hueco = limite - len(claves)
     if hueco > 0:
-        claves += [r[0] for r in consulta(f"""
-            SELECT s.item_key {SRS_FROM}
-            WHERE s.estado = 'sin-empezar' {srs_filtro()} ORDER BY RANDOM() LIMIT ?""", (hueco,))]
+        claves += [c for c in claves_nuevos_hoy() if c not in claves][:hueco]
     items = resolver_items(claves)
     random.shuffle(items)
     return items
 
 
 def cargar_items_nuevos(limite=10):
-    """Ítems sin empezar, ignorando el cupo diario (para cuando ya has hecho el de hoy)."""
-    claves = [r[0] for r in consulta(f"""
-        SELECT s.item_key {SRS_FROM}
-        WHERE s.estado = 'sin-empezar' {srs_filtro()} ORDER BY RANDOM() LIMIT ?""", (limite,))]
-    return resolver_items(claves)
+    """Ítems nuevos de los test que tocan hoy; sin test hoy, ninguno."""
+    return resolver_items(claves_nuevos_hoy()[:limite])
 
 
 SQL_DEBILES = "(s.veces_fallada > 0 OR s.ultima_respuesta IN ('otra_vez', 'dificil'))"
@@ -1222,10 +1242,12 @@ def filtro_preguntas(ambito, dificultad=None, procedencia=None):
     if dificultad:
         sql += " AND p.dificultad = ?"
         pr.append(dificultad)
-    if procedencia == "elaborada":
-        sql += " AND p.origen IN ('ingesta-inicial','tai-test')"
-    elif procedencia == "examen":
-        sql += " AND COALESCE(p.origen, '') NOT IN ('ingesta-inicial','tai-test')"
+    # Exámenes oficiales a cero hasta finalizar el temario (Joe, 2026-12-31):
+    # la práctica solo sirve preguntas elaboradas.
+    if procedencia == "examen" and not EXAMENES_OFICIALES_ACTIVOS:
+        sql += " AND 1 = 0"
+    else:
+        sql += f" AND p.origen IN {ORIGEN_ELABORADA}"
     return sql, pr
 
 
@@ -2319,14 +2341,14 @@ def pantalla_hoy():
         st.markdown(f'<p class="fecha">{fecha_larga(date.today())}</p>', unsafe_allow_html=True)
         if s["hoy"] > 0:
             if s["repasos"] == 0:
-                titular = f"Hoy toca estrenar {plural(s['nuevos_hoy'], 'ítem', 'ítems')}."
+                titular = f"Hoy tocan {plural(s['nuevos_hoy'], 'ítem nuevo', 'ítems nuevos')} del test de hoy."
             elif s["nuevos_hoy"] == 0:
                 titular = f"Hoy tocan {plural(s['repasos'], 'repaso', 'repasos')}."
             else:
                 titular = (f"Hoy tocan {plural(s['repasos'], 'repaso', 'repasos')} "
                            f"y quedan {plural(s['nuevo'], 'ítem nuevo', 'ítems nuevos')} sin empezar.")
             st.markdown(f'<h1 class="titular">{titular}</h1>'
-                        f'<p class="lead">Cupo de nuevos: {s["nuevos_hechos"]} de {nuevos_por_dia()} hoy.</p>',
+                        '<p class="lead">Ítems nuevos: los del test que toca hoy, más los repasos vencidos.</p>',
                         unsafe_allow_html=True)
             with panel("hoy"):
                 st.markdown('<div class="sub">Tamaño de la sesión</div>', unsafe_allow_html=True)
@@ -2344,12 +2366,8 @@ def pantalla_hoy():
                         '<p class="lead">No quedan repasos pendientes para hoy.</p>', unsafe_allow_html=True)
             with panel("hoy"):
                 if s["nuevo"]:
-                    st.markdown(f'<div class="nota">Cupo de nuevos: {s["nuevos_hechos"]} de {nuevos_por_dia()}. '
-                                f'Quedan {s["nuevo"]} sin empezar.</div>', unsafe_allow_html=True)
-                    if st.button("Aprender 10 ítems nuevos más", type="primary",
-                                 use_container_width=True, key="go_mas_nuevos"):
-                        if iniciar(cargar_items_nuevos(10), "Ítems nuevos"):
-                            st.rerun()
+                    st.markdown(f'<div class="nota">Hoy no toca test nuevo. '
+                                f'Quedan {s["nuevo"]} ítems sin empezar en reserva.</div>', unsafe_allow_html=True)
                 st.button("Practicar algo más", use_container_width=True, key="go_practicar_extra",
                           on_click=_ir_a, args=(PAGINAS[1],))
 
@@ -2397,8 +2415,6 @@ TIPOS_PRACTICA = {
     "flash": "Flashcards",
     "cloze": "Cloze",
     "mixto": "Mixto",
-    "examen": "Exámenes oficiales",
-    "supuesto": "Supuestos prácticos",
     "preparado": "Tests preparados",
     "simulacro": "Simulacros",
     "debiles": "Puntos débiles",
@@ -2408,8 +2424,6 @@ DESC_PRACTICA = {
     "flash": "Anverso y reverso, y frases con huecos.",
     "cloze": "Frases con huecos para rellenar.",
     "mixto": "Un poco de todo, en orden aleatorio.",
-    "examen": "Convocatorias anteriores, en el orden original.",
-    "supuesto": "Cada supuesto con su enunciado al lado.",
     "preparado": "Tests ya generados en la base de datos.",
     "simulacro": "Cronometrado, sin corrección hasta el final, error −1/3 y blanco sin penalizar.",
     "debiles": "Lo que has fallado o marcado como difícil.",
@@ -2599,10 +2613,10 @@ def pantalla_practicar():
             ambito = dict(ambitos)[etiqueta_a]
             if tipo in ("test", "mixto"):
                 st.caption("Procedencia de las preguntas")
-                p = st.radio("Procedencia", ["Todas", "De examen", "Elaboradas"], horizontal=True,
+                p = st.radio("Procedencia", ["Elaboradas"], horizontal=True,
                              label_visibility="collapsed", key="pill_procedencia")
                 procedencia = {"De examen": "examen", "Elaboradas": "elaborada"}.get(p)
-                st.caption("Dificultad (las preguntas de examen no la tienen)")
+                st.caption("Exámenes oficiales a cero hasta finalizar el temario.")
                 d = st.radio("Dificultad", ["Todas", "Baja", "Media", "Alta"], horizontal=True,
                              label_visibility="collapsed", key="pill_dificultad")
                 dificultad = None if d == "Todas" else d.lower()
@@ -2847,8 +2861,8 @@ def barra_superior(en_sesion=False):
                 st.toggle("Solo preguntas verificadas", key="solo_verif",
                           help="Oculta del repaso y de la práctica libre las preguntas sin verificar. "
                                "Los exámenes y supuestos oficiales las incluyen siempre.")
-                st.number_input("Ítems nuevos por día", min_value=0, max_value=500, step=5, key="nuevos_dia",
-                                help="Máximo de ítems sin empezar que se añaden al repaso diario.")
+                st.caption("Ítems nuevos: los del test que toca cada día, más repasos vencidos. "
+                           "Exámenes oficiales a cero hasta finalizar el temario.")
                 st.caption(f"Versión 0.5. Base de datos: {nombre_bd()}")
 
 
@@ -2884,7 +2898,6 @@ def main():
     if ss.get("pagina") not in PAGINAS:
         ss["pagina"] = ss.get("_pagina", PAGINAS[0])
     ss.setdefault("solo_verif", True)
-    ss.setdefault("nuevos_dia", 20)
 
     modo = ss.get("modo")
     barra_superior(en_sesion=modo in ("sesion", "resumen", "simulacro", "simulacro_resumen"))
