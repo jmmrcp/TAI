@@ -630,7 +630,7 @@ class _ConexionTurso:
 def ejecutar_lote(conn, sentencias):
     """Aplica [(sql, params), ...] atómicamente en Turso (batch) o en SQLite
     local (transacción explícita con rollback ante error)."""
-    if isinstance(conn, _ConexionTurso):
+    if hasattr(conn, "ejecutar_lote"):  # Turso (también si la conexión cacheada es de otra versión)
         conn.ejecutar_lote(sentencias)
         return
     try:
@@ -665,13 +665,35 @@ def get_conn():
 
 
 def nombre_bd():
-    return "Turso (remota)" if isinstance(get_conn(), _ConexionTurso) else DB_PATH.name
+    conn = get_conn()
+    es_turso = hasattr(conn, "ejecutar_lote")  # Turso, también si la conexión cacheada es de otra versión
+    return "Turso (remota)" if es_turso else DB_PATH.name
 
 
 def consulta(sql, params=()):
-    """Filas como _Fila (dict con acceso por índice) tanto en SQLite como en Turso."""
+    """Filas como _Fila (dict con acceso por índice) tanto en SQLite como en Turso.
+
+    Ojo al redesplegar: get_conn está cacheado (cache_resource) y puede devolver
+    una conexión creada por la versión anterior del módulo, cuyas filas son
+    dict de otra clase _Fila. isinstance contra la _Fila actual da False y
+    tuple(fila) iteraría las claves, no los valores: la fila quedaría
+    {'n': 'n', 'dom': 'dom', ...} y la aritmética reventaba (2027-01-01).
+    Por eso toda fila dict se copia por items(), venga de la versión que venga.
+    """
     filas = get_conn().execute(sql, params).fetchall()
-    return [f if isinstance(f, _Fila) else _Fila(zip(f.keys(), tuple(f))) for f in filas]
+    return [_Fila(f.items()) if isinstance(f, dict)
+            else _Fila(zip(f.keys(), tuple(f))) for f in filas]
+
+
+def _entero(v):
+    """Conteo a int tolerando texto, float y nulo; 0 si no es numérico."""
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        try:
+            return int(float(v))
+        except (TypeError, ValueError):
+            return 0
 
 @st.cache_resource
 def asegurar_esquema():
@@ -903,10 +925,10 @@ def contar_nuevos_hoy():
     """Cuántos nuevos se sirven hoy (misma regla que claves_nuevos_hoy, sin traer las filas)."""
     total = 0
     for test_id in tests_que_tocan_hoy():
-        total += min(40, int(consulta(f"""
+        total += min(40, _entero(consulta(f"""
             SELECT COUNT(*) {SRS_FROM}
             JOIN test_practica_preguntas tp ON tp.pregunta_id = pv.id AND tp.test_id = ?
-            WHERE s.estado = 'sin-empezar' {srs_filtro()}""", (test_id,))[0][0] or 0))
+            WHERE s.estado = 'sin-empezar' {srs_filtro()}""", (test_id,))[0][0]))
     return total
 
 
@@ -945,8 +967,8 @@ def srs_filtrado():
 
 def nuevos_introducidos_hoy():
     """Ítems cuya primera respuesta de la historia es de hoy."""
-    return int(consulta("""SELECT COUNT(*) FROM (SELECT item_key FROM srs_historial
-                       GROUP BY item_key HAVING MIN(fecha) = ?)""", (hoy_iso(),))[0][0] or 0)
+    return _entero(consulta("""SELECT COUNT(*) FROM (SELECT item_key FROM srs_historial
+                       GROUP BY item_key HAVING MIN(fecha) = ?)""", (hoy_iso(),))[0][0])
 
 
 # ============================================================
@@ -969,10 +991,10 @@ def stats_globales():
     # Turso puede devolver conteos como texto o nulos según la expresión:
     # se fuerzan a int en la frontera para que la aritmética no reviente.
     for k in ("n", "dom", "prog", "porap", "nuevo", "repasos", "ac", "fa"):
-        s[k] = int(s.get(k) or 0)
-    s["hechas_hoy"] = int(consulta("SELECT COUNT(*) FROM srs_historial WHERE fecha = ?", (hoy,))[0][0] or 0)
-    s["nuevos_hechos"] = int(nuevos_introducidos_hoy() or 0)
-    s["nuevos_hoy"] = int(contar_nuevos_hoy() or 0)
+        s[k] = _entero(s.get(k))
+    s["hechas_hoy"] = _entero(consulta("SELECT COUNT(*) FROM srs_historial WHERE fecha = ?", (hoy,))[0][0])
+    s["nuevos_hechos"] = _entero(nuevos_introducidos_hoy())
+    s["nuevos_hoy"] = _entero(contar_nuevos_hoy())
     s["hoy"] = s["repasos"] + s["nuevos_hoy"]
     # Precisión desde el historial de respuestas, no de los contadores
     # acumulados por ítem (que cuentan «difícil» como fallo y mezclan espejos).
@@ -980,7 +1002,7 @@ def stats_globales():
     h = consulta("""SELECT COALESCE(SUM(respuesta IN ('bien', 'facil')), 0) AS ok,
                            COALESCE(SUM(respuesta = 'otra_vez'), 0) AS ko
                     FROM srs_historial""")[0]
-    ok, ko = int(h["ok"] or 0), int(h["ko"] or 0)
+    ok, ko = _entero(h["ok"]), _entero(h["ko"])
     resp = ok + ko
     s["precision"] = (ok / resp * 100) if resp else None
     s["racha"] = racha()
@@ -1000,7 +1022,7 @@ def racha():
 
 
 def actividad(dias=14):
-    cuentas = {r[0]: int(r[1] or 0) for r in consulta(
+    cuentas = {r[0]: _entero(r[1]) for r in consulta(
         "SELECT fecha, COUNT(*) FROM srs_historial GROUP BY fecha")}
     hoy = date.today()
     return [((hoy - timedelta(days=i)), cuentas.get((hoy - timedelta(days=i)).isoformat(), 0))

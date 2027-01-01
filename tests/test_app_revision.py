@@ -246,3 +246,28 @@ def test_stats_globales_conteos_como_texto_o_nulo():
     finally:
         app.consulta = original_consulta
         app.contar_nuevos_hoy = original_contar
+
+
+def test_consulta_fila_de_version_anterior():
+    # Regresión 2027-01-01: tras redesplegar, get_conn cacheado devuelve filas
+    # _Fila de la versión anterior; consulta debe copiarlas por items(), no
+    # iterarlas (tuple(dict) da las claves y la fila quedaba {'n': 'n'}).
+    class FilaVieja(dict):
+        def __getitem__(self, clave):
+            if isinstance(clave, int):
+                return list(self.values())[clave]
+            return super().__getitem__(clave)
+    class CursorFalso:
+        def fetchall(self):
+            return [FilaVieja(n=724, repasos=0)]
+    class ConnFalsa:
+        def execute(self, sql, params=()):
+            return CursorFalso()
+    original = app.get_conn
+    app.get_conn = lambda: ConnFalsa()
+    try:
+        filas = app.consulta("SELECT ...")
+        assert filas[0]["n"] == 724 and filas[0][0] == 724
+        assert filas[0]["repasos"] == 0
+    finally:
+        app.get_conn = original
