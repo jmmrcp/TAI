@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """
-app_v5.py — TAI Oposición (Streamlit). Interfaz nueva: barra superior, hoja de examen con óvalos,
-subrayador amarillo como único acento. Misma lógica de datos que la v4.
+TAI Oposición (Streamlit): repaso espaciado, prácticas y simulacros sobre oposicion.db.
 
 Arranque:
-    cd ~/oposicion
     streamlit run app/app.py
 
-Requiere streamlit >= 1.40. La BD se busca en ~/oposicion/oposicion.db
-(o en la ruta de la variable de entorno OPOSICION_DB).
+Requiere Streamlit reciente (popover con `key`, `st.container(key=...)`).
+Base de datos: Turso (st.secrets["turso"] o TURSO_DATABASE_URL/TURSO_AUTH_TOKEN) o, si no hay,
+SQLite local en oposicion.db (o la ruta de OPOSICION_DB).
 """
 import html
 import json
@@ -515,11 +514,6 @@ def fecha_larga(d):
     return f"{DIAS[d.weekday()]}, {d.day} de {MESES[d.month - 1]}"
 
 
-def saludo():
-    h = datetime.now().hour
-    return "Buenos días" if h < 14 else ("Buenas tardes" if h < 21 else "Buenas noches")
-
-
 def plural(n, uno, varios):
     return f"{n} {uno if n == 1 else varios}"
 
@@ -553,33 +547,35 @@ class _ConexionTurso:
         self.url = url.replace("libsql://", "https://").rstrip("/")
         self.token = token
 
-    def _pipeline(self, sentencias):
-        import urllib.request, urllib.error
-        cuerpo = {"requests": [{"type": "execute", "stmt": s} for s in sentencias]
-                  + [{"type": "close"}]}
-        req = urllib.request.Request(self.url + "/v2/pipeline",
-            data=json.dumps(cuerpo).encode(), method="POST")
-        req.add_header("Authorization", "Bearer " + self.token)
-        req.add_header("Content-Type", "application/json")
-        import time
-        for intento in range(4):
+    def _post(self, peticiones, reintentos=0):
+        """POST al pipeline libSQL. Los reintentos solo se usan en lecturas y escrituras idempotentes."""
+        import urllib.error
+        import urllib.request
+        cuerpo = json.dumps({"requests": peticiones + [{"type": "close"}]}).encode()
+        for intento in range(reintentos + 1):
+            req = urllib.request.Request(self.url + "/v2/pipeline", data=cuerpo, method="POST",
+                                         headers={"Authorization": "Bearer " + self.token,
+                                                  "Content-Type": "application/json"})
             try:
                 with urllib.request.urlopen(req, timeout=60) as resp:
                     resultado = json.loads(resp.read())
                 break
             except (ConnectionError, TimeoutError, urllib.error.URLError):
-                if intento == 3:
+                if intento == reintentos:
                     raise
                 time.sleep(1.5 * (intento + 1))
-        filas = []
         for r in resultado["results"]:
             if r["type"] == "error":
                 raise RuntimeError(r["error"]["message"])
+        return resultado["results"]
+
+    def _pipeline(self, sentencias):
+        filas = []
+        for r in self._post([{"type": "execute", "stmt": s} for s in sentencias], reintentos=3):
             if r["type"] == "ok" and r["response"]["type"] == "execute":
                 res = r["response"]["result"]
                 cols = [c["name"] for c in res["cols"]]
-                filas = [_Fila(zip(cols, [self._valor(c) for c in fila]))
-                         for fila in res["rows"]]
+                filas = [_Fila(zip(cols, [self._valor(c) for c in fila])) for fila in res["rows"]]
         return filas
 
     @staticmethod
@@ -612,23 +608,12 @@ class _ConexionTurso:
         """Ejecuta [(sql, params), ...] como batch atómico libSQL: o entran
         todas o no entra ninguna (revisión 2026-12-23). Es la transacción que
         el pipeline sentencia a sentencia no garantizaba."""
-        import urllib.request, urllib.error
         pasos = [{"condition": None,
                   "stmt": {"sql": sql, "args": [self._arg(v) for v in params]}}
                  for sql, params in sentencias]
-        cuerpo = {"requests": [{"type": "batch", "batch": {"steps": pasos}},
-                               {"type": "close"}]}
-        req = urllib.request.Request(self.url + "/v2/pipeline",
-            data=json.dumps(cuerpo).encode(), method="POST")
-        req.add_header("Authorization", "Bearer " + self.token)
-        req.add_header("Content-Type", "application/json")
         # Sin reintentos: si la respuesta se pierde, el batch pudo aplicarse;
         # reintentar duplicaría el historial. El error sube y se comprueba el estado.
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            resultado = json.loads(resp.read())
-        for r in resultado["results"]:
-            if r["type"] == "error":
-                raise RuntimeError(r["error"]["message"])
+        for r in self._post([{"type": "batch", "batch": {"steps": pasos}}]):
             if r["type"] == "ok" and r["response"]["type"] == "batch":
                 errores = [e for e in r["response"]["result"]["step_errors"] if e]
                 if errores:
@@ -674,7 +659,7 @@ def get_conn():
         raise FileNotFoundError(
             f"No se encuentra la base de datos local en `{DB_PATH}` "
             "y no hay conexión Turso configurada.")
-    c = sqlite3.connect(f"file:{DB_PATH}?mode=rw", uri=True, check_same_thread=False)
+    c = sqlite3.connect(f"{DB_PATH.resolve().as_uri()}?mode=rw", uri=True, check_same_thread=False)
     c.row_factory = sqlite3.Row
     return c
 
@@ -684,10 +669,13 @@ def nombre_bd():
 
 
 def consulta(sql, params=()):
-    return get_conn().execute(sql, params).fetchall()
+    """Filas como _Fila (dict con acceso por índice) tanto en SQLite como en Turso."""
+    filas = get_conn().execute(sql, params).fetchall()
+    return [f if isinstance(f, _Fila) else _Fila(zip(f.keys(), tuple(f))) for f in filas]
 
+@st.cache_resource
 def asegurar_esquema():
-    """Garantiza que las tablas/vistas auxiliares existan (idempotente).
+    """Garantiza que las tablas/vistas auxiliares existan (idempotente y una sola vez por proceso).
     Permite que la app funcione aunque la BD no haya pasado por `db.py analizar`.
     """
     c = get_conn()
@@ -891,12 +879,35 @@ EXAMENES_OFICIALES_ACTIVOS = False
 ORIGEN_ELABORADA = "('ingesta-inicial', 'tai-test')"
 
 
+def filtro_origen(procedencia=None):
+    """Condición SQL sobre preguntas.origen. Con los exámenes oficiales desactivados solo hay
+    elaboradas; activados, `procedencia` ('examen' | 'elaborada' | None = todas) filtra de verdad."""
+    if procedencia == "examen" and not EXAMENES_OFICIALES_ACTIVOS:
+        return " AND 1 = 0"
+    if procedencia == "examen":
+        return f" AND (pv.origen IS NULL OR pv.origen NOT IN {ORIGEN_ELABORADA})"
+    if procedencia == "elaborada" or not EXAMENES_OFICIALES_ACTIVOS:
+        return f" AND pv.origen IN {ORIGEN_ELABORADA}"
+    return ""
+
+
 def tests_que_tocan_hoy():
     """Tests preparados cuyo repaso toca hoy, por la fecha de su nombre."""
     hoy = date.today().strftime("%d/%m/%Y")
     return [r["id"] for r in consulta(
         "SELECT id, nombre FROM tests_practica WHERE COALESCE(scope, '') <> 'simulacro'")
         if r["nombre"] and r["nombre"].rstrip().endswith(hoy)]
+
+
+def contar_nuevos_hoy():
+    """Cuántos nuevos se sirven hoy (misma regla que claves_nuevos_hoy, sin traer las filas)."""
+    total = 0
+    for test_id in tests_que_tocan_hoy():
+        total += min(40, consulta(f"""
+            SELECT COUNT(*) {SRS_FROM}
+            JOIN test_practica_preguntas tp ON tp.pregunta_id = pv.id AND tp.test_id = ?
+            WHERE s.estado = 'sin-empezar' {srs_filtro()}""", (test_id,))[0][0])
+    return total
 
 
 def claves_nuevos_hoy():
@@ -921,8 +932,7 @@ def srs_filtro():
     # Flashcards/cloze/cuadro quedan para prácticas. Exámenes oficiales a
     # cero (Joe, 2026-12-31): fuera de repasos hasta finalizar el temario.
     f = (" AND s.tipo = 'test'"
-         " AND s.tema_id IN (SELECT id FROM temas WHERE activo = 1)"
-         f" AND pv.origen IN {ORIGEN_ELABORADA}")
+         " AND s.tema_id IN (SELECT id FROM temas WHERE activo = 1)" + filtro_origen())
     if solo_verificadas():
         f += " AND pv.verificado = 1"
     return f
@@ -958,7 +968,7 @@ def stats_globales():
     """, (hoy,))[0])
     s["hechas_hoy"] = consulta("SELECT COUNT(*) FROM srs_historial WHERE fecha = ?", (hoy,))[0][0]
     s["nuevos_hechos"] = nuevos_introducidos_hoy()
-    s["nuevos_hoy"] = len(claves_nuevos_hoy())
+    s["nuevos_hoy"] = contar_nuevos_hoy()
     s["hoy"] = s["repasos"] + s["nuevos_hoy"]
     # Precisión desde el historial de respuestas, no de los contadores
     # acumulados por ítem (que cuentan «difícil» como fallo y mezclan espejos).
@@ -1144,48 +1154,34 @@ def _item_cuadro(f):
 
 def resolver_items(keys):
     """Convierte claves de srs_items en ítems listos para mostrar (respeta el orden; omite huérfanos)."""
-    keys = list(keys)
-    pids, fids, rids = [], [], []
-
-    def parte(k, n):
-        trozos = k.split(":", n)
-        return trozos[n] if len(trozos) > n else None
-
+    parsed = []  # (clave, tipo, id)
     for k in keys:
-        tipo = k.split(":", 1)[0]
-        if tipo == "test" and parte(k, 2):
-            pids.append(parte(k, 2))
-        elif tipo == "sup" and parte(k, 1):
-            pids.append(parte(k, 1))
-        elif tipo in ("card", "cloze") and parte(k, 2):
-            fids.append(parte(k, 2))
-        elif tipo == "cuadro" and parte(k, 2):
-            rids.append(parte(k, 2))
-    pregs = {r["pregunta_id"]: r for r in en_lote(SQL_PREG + " WHERE p.id IN ({ids})", pids)}
+        tipo, _, resto = k.partition(":")
+        if tipo == "sup" and resto:
+            parsed.append((k, tipo, resto))
+        elif tipo in ("test", "card", "cloze", "cuadro"):
+            id_ = k.split(":", 2)[2] if k.count(":") >= 2 else None
+            if id_:
+                parsed.append((k, tipo, id_))
+    ids = lambda *tipos: [i for _, t, i in parsed if t in tipos]
+    pregs = {r["pregunta_id"]: r for r in en_lote(SQL_PREG + " WHERE p.id IN ({ids})", ids("test", "sup"))}
     meta = _meta_preguntas(pregs)
     fcs = {r["id"]: r for r in en_lote(
-        "SELECT id, modo, anverso, reverso, texto, respuestas, tema_id FROM flashcards WHERE id IN ({ids})", fids)}
-    cfs = {r["fila_id"]: r for r in en_lote(SQL_CUADRO + " WHERE cf.id IN ({ids})", rids)}
+        "SELECT id, modo, anverso, reverso, texto, respuestas, tema_id FROM flashcards WHERE id IN ({ids})",
+        ids("card", "cloze"))}
+    cfs = {r["fila_id"]: r for r in en_lote(SQL_CUADRO + " WHERE cf.id IN ({ids})", ids("cuadro"))}
     items = []
-    for k in keys:
-        tipo = k.split(":", 1)[0]
-        it = None
-        if tipo == "test" and parte(k, 2):
-            r = pregs.get(parte(k, 2))
-            it = _item_test(r, meta, item_key=k) if r else None
-        elif tipo == "sup" and parte(k, 1):
-            r = pregs.get(parte(k, 1))
-            if r:
-                it = _item_test(r, meta, item_key=k,
-                                espejos=[f"test:{r['tema_id']}:{r['pregunta_id']}"])
-        elif tipo in ("card", "cloze") and parte(k, 2):
-            r = fcs.get(parte(k, 2))
-            it = _item_flash(r, k) if r else None
-        elif tipo == "cuadro" and parte(k, 2):
-            r = cfs.get(parte(k, 2))
-            it = _item_cuadro(r) if r else None
-        if it:
-            items.append(it)
+    for k, tipo, id_ in parsed:
+        if tipo in ("test", "sup"):
+            r = pregs.get(id_)
+            if not r:
+                continue
+            espejos = [f"test:{r['tema_id']}:{id_}"] if tipo == "sup" else None
+            items.append(_item_test(r, meta, item_key=k, espejos=espejos))
+        elif tipo == "cuadro" and id_ in cfs:
+            items.append(_item_cuadro(cfs[id_]))
+        elif tipo in ("card", "cloze") and id_ in fcs:
+            items.append(_item_flash(fcs[id_], k))
     return items
 
 
@@ -1201,11 +1197,6 @@ def cargar_items_srs_hoy(limite=30):
     items = resolver_items(claves)
     random.shuffle(items)
     return items
-
-
-def cargar_items_nuevos(limite=10):
-    """Ítems nuevos de los test que tocan hoy; sin test hoy, ninguno."""
-    return resolver_items(claves_nuevos_hoy()[:limite])
 
 
 SQL_DEBILES = "(s.veces_fallada > 0 OR s.ultima_respuesta IN ('otra_vez', 'dificil'))"
@@ -1242,12 +1233,8 @@ def filtro_preguntas(ambito, dificultad=None, procedencia=None):
     if dificultad:
         sql += " AND p.dificultad = ?"
         pr.append(dificultad)
-    # Exámenes oficiales a cero hasta finalizar el temario (Joe, 2026-12-31):
-    # la práctica solo sirve preguntas elaboradas.
-    if procedencia == "examen" and not EXAMENES_OFICIALES_ACTIVOS:
-        sql += " AND 1 = 0"
-    else:
-        sql += f" AND p.origen IN {ORIGEN_ELABORADA}"
+    # Exámenes oficiales a cero hasta finalizar el temario (Joe, 2026-12-31).
+    sql += filtro_origen(procedencia).replace("pv.origen", "p.origen")
     return sql, pr
 
 
@@ -1433,7 +1420,7 @@ CLAVES_SESION = ["items", "index", "modo", "aciertos", "fallos", "errores", "tit
                  # Simulacro cronometrado (Joe, 2026-12-27)
                  "sim_respuestas", "sim_perms", "sim_deadline", "sim_inicio", "sim_duracion",
                  "sim_registrado", "sim_resultado", "sim_confirmar", "sim_salir_confirmar",
-                 "sim_por_tiempo"]
+                 "sim_por_tiempo", "sim_aviso"]
 
 
 def limpiar_sesion():
@@ -1610,19 +1597,21 @@ def reescribir_letras_opcion(texto, perm):
         return texto
     # índice original -> letra mostrada
     letra = {orig: chr(65 + pos) for pos, orig in enumerate(perm)}
+    # Las letras van siempre en mayúscula y sin letra pegada delante: «respuesta a la…» o
+    # «Esta es correcta» no son citas de opción. Solo las palabras clave ignoran mayúsculas.
+    sin_letra = r"(?<![A-Za-zÁÉÍÓÚÜÑáéíóúüñ])"
     patron = re.compile(
-        r"(?P<pre>\b(?:opci[óo]n|opciones|respuesta|alternativa|distractora?s?)\s+)"
-        r"(?P<l1>[A-D])\b"
-        r"|(?<![A-Za-zÁÉÍÓÚÜÑ])(?P<l2>[A-D])(?=\))"
-        r"|(?P<pre3>\bla\s+)(?P<l3>[A-D])(?=\s+es\s+(?:la\s+)?correcta\b)"
-        r"|(?P<l4>[A-D])(?=\s+es\s+(?:la\s+)?correcta\b)"
-        r"|(?P<pre5>\bcorrecta\s+es\s+la\s+)(?P<l5>[A-D])\b",
-        re.IGNORECASE)
+        r"(?P<pre>\b(?i:opci[óo]n|opciones|respuesta|alternativa|distractora?s?)\s+)"
+        rf"(?P<l1>[A-D])\b"
+        rf"|{sin_letra}(?P<l2>[A-D])(?=\))"
+        r"|(?P<pre3>\b(?i:la)\s+)(?P<l3>[A-D])(?=\s+es\s+(?:la\s+)?correcta\b)"
+        rf"|{sin_letra}(?P<l4>[A-D])(?=\s+es\s+(?:la\s+)?correcta\b)"
+        r"|(?P<pre5>\b(?i:correcta\s+es\s+la)\s+)(?P<l5>[A-D])\b")
 
     def sub(m):
         for nombre in ("l1", "l2", "l3", "l4", "l5"):
             if m.group(nombre):
-                orig = ord(m.group(nombre).upper()) - 65
+                orig = ord(m.group(nombre)) - 65
                 if orig not in letra:
                     return m.group(0)
                 pre = m.group("pre") or m.group("pre3") or m.group("pre5") or ""
@@ -1645,6 +1634,31 @@ def cartel_correccion():
                     unsafe_allow_html=True)
 
 
+def refuerzo_temario(item):
+    """Qué repasar del temario tras un fallo: tema y concepto de la pregunta."""
+    try:
+        t = consulta("SELECT numero, titulo FROM temas WHERE id = ?", (item.get("tema_id"),))
+    except Exception:
+        return
+    if not t:
+        return
+    c = None
+    if item.get("concepto_id"):
+        try:
+            c = (consulta("SELECT nombre, resumen FROM conceptos WHERE id = ?", (item["concepto_id"],)) or [None])[0]
+        except Exception:
+            pass
+    tema_txt = "Tema {}: {}".format(t[0]["numero"], t[0]["titulo"])
+    cuerpo = f'<div class="titulo">Repasa en el temario: {esc(tema_txt)}</div>'
+    if c:
+        cuerpo += f'<div class="concepto">Concepto: {esc(c["nombre"])}</div>'
+        resumen = (c["resumen"] or "").strip()
+        if resumen:
+            cuerpo += (f'<div style="margin-top:.3rem;font-size:.9rem;">{esc(resumen[:260])}'
+                       f'{"…" if len(resumen) > 260 else ""}</div>')
+    st.markdown(f'<div class="repaso">{cuerpo}</div>', unsafe_allow_html=True)
+
+
 def render_pregunta_test(item):
     st.markdown(
         f'<div class="hoja"><div>{tags_pregunta(item)}</div>'
@@ -1652,90 +1666,51 @@ def render_pregunta_test(item):
         unsafe_allow_html=True,
     )
 
-    opciones = item["opciones"]
-    correcta = item["correcta"]
-    ya = "respuesta_actual" in st.session_state
+    opciones, correcta = item["opciones"], item["correcta"]
     elegida = st.session_state.get("respuesta_actual")
+    ya = elegida is not None
     perm = orden_opciones(item)
 
     for pos, i in enumerate(perm):
-        opcion = opciones[i]
         letra = chr(65 + pos)
         if ya:
-            if i == correcta:
-                clase, nota = "opt ok", "Correcta"
-            elif i == elegida:
-                clase, nota = "opt bad", "Tu respuesta"
-            else:
-                clase, nota = "opt dim", ""
+            clase, nota = (("opt ok", "Correcta") if i == correcta else
+                           ("opt bad", "Tu respuesta") if i == elegida else ("opt dim", ""))
             nota_html = f'<span class="note">{nota}</span>' if nota else ""
             st.markdown(
                 f'<div class="{clase}"><span class="letter">{letra}</span>'
-                f'<span>{esc(opcion)}</span>{nota_html}</div>', unsafe_allow_html=True)
-        else:
-            # "A" + espacio largo: el CSS dibuja la letra como un óvalo de hoja de respuestas
-            if st.button(f"{letra} {md_escape(opcion)}", key=f"opt_{item['item_key']}_{pos}",
-                         use_container_width=True):
-                # Joe, 2026-12-28: pulsar A-D selecciona y avanza solo,
-                # sin tener que pulsar «Siguiente».
-                responder(item, "bien" if i == correcta else "otra_vez")
-                st.session_state["cartel_correccion"] = "ok" if i == correcta else "bad"
-                _avanzar()
+                f'<span>{esc(opciones[i])}</span>{nota_html}</div>', unsafe_allow_html=True)
+        elif st.button(f"{letra} {md_escape(opciones[i])}", key=f"opt_{item['item_key']}_{pos}",
+                       use_container_width=True):
+            # Joe, 2026-12-28: pulsar A-D selecciona y avanza solo. Con el ajuste «Parar al fallar»
+            # (desactivado por defecto) un fallo se queda en pantalla con su explicación.
+            responder(item, "bien" if i == correcta else "otra_vez")
+            if i != correcta and st.session_state.get("parar_al_fallar"):
+                st.session_state["respuesta_actual"] = i
+                st.rerun()
+            st.session_state["cartel_correccion"] = "ok" if i == correcta else "bad"
+            _avanzar()
 
     if not ya:
-        # Botón siempre visible bajo la opción D: pasar sin responder (en
-        # blanco). Joe, 2026-12-30: el blanco se registra como «otra_vez»
-        # en el SRS, igual que un fallo y como ya hacía el simulacro.
+        # Pasar sin responder: el blanco se registra como «otra_vez» (Joe, 2026-12-30).
         if st.button("Siguiente", type="primary", use_container_width=True,
                      key=f"sigskip_{item['item_key']}"):
             responder(item, "otra_vez")
             st.session_state["cartel_correccion"] = "blank"
             _avanzar()
+        return
 
-    if ya:
-        prox = texto_intervalo(st.session_state.get("ultimo_intervalo"))
-        sub = f"<small>La verás de nuevo {prox}.</small>" if prox else ""
-        if elegida == correcta:
-            st.markdown(f'<div class="veredicto ok">Correcto{sub}</div>', unsafe_allow_html=True)
-        else:
-            st.markdown(f'<div class="veredicto bad">Incorrecto{sub}</div>', unsafe_allow_html=True)
-
-        if st.button("Siguiente", type="primary", use_container_width=True, key=f"sig_{item['item_key']}"):
-            _avanzar()
-
-        # Joe, 2026-12-27: si acierta no se muestra la solución; la explicación
-        # solo en incorrectas. La referencia (átomo/programa/respaldo) no se
-        # muestra nunca: es trazabilidad interna, no material de estudio.
-        if elegida != correcta and item.get("explicacion"):
-            expl = esc(reescribir_letras_opcion(item["explicacion"], perm))
-            st.markdown(f'<div class="expl">{expl}</div>', unsafe_allow_html=True)
-
-        # Refuerzo: qué repasar del temario (solo al fallar)
-        if elegida is not None and elegida != correcta:
-            try:
-                trow = consulta("SELECT numero, titulo FROM temas WHERE id = ?", (item.get("tema_id"),))
-                tema_txt = f"Tema {trow[0]['numero']}: {trow[0]['titulo']}" if trow else None
-            except Exception:
-                tema_txt = None
-            concepto_txt = None
-            concepto_resumen = None
-            if item.get("concepto_id"):
-                try:
-                    crow = consulta("SELECT nombre, resumen FROM conceptos WHERE id = ?", (item.get("concepto_id"),))
-                    if crow:
-                        concepto_txt = crow[0]["nombre"]
-                        concepto_resumen = (crow[0]["resumen"] or "").strip()
-                except Exception:
-                    pass
-            if tema_txt:
-                html = f'<div class="repaso"><div class="titulo">Repasa en el temario: {esc(tema_txt)}</div>'
-                if concepto_txt:
-                    html += f'<div class="concepto">Concepto: {esc(concepto_txt)}</div>'
-                if concepto_resumen:
-                    html += f'<div style="margin-top:.3rem;font-size:.9rem;">{esc(concepto_resumen[:260])}{"…" if len(concepto_resumen) > 260 else ""}</div>'
-                html += '</div>'
-                st.markdown(html, unsafe_allow_html=True)
-
+    # Solo se llega aquí tras un fallo con «Parar al fallar». La referencia interna no se muestra
+    # nunca (Joe, 2026-12-27): es trazabilidad, no material de estudio.
+    prox = texto_intervalo(st.session_state.get("ultimo_intervalo"))
+    sub = f"<small>La verás de nuevo {prox}.</small>" if prox else ""
+    st.markdown(f'<div class="veredicto bad">Incorrecto{sub}</div>', unsafe_allow_html=True)
+    if st.button("Siguiente", type="primary", use_container_width=True, key=f"sig_{item['item_key']}"):
+        _avanzar()
+    if item.get("explicacion"):
+        st.markdown(f'<div class="expl">{esc(reescribir_letras_opcion(item["explicacion"], perm))}</div>',
+                    unsafe_allow_html=True)
+    refuerzo_temario(item)
 
 
 def _frente_dorso(item):
@@ -1783,6 +1758,11 @@ def render_card(item):
                     _avanzar()
 
 
+def hoja_cloze(html_q):
+    st.markdown(f'<div class="hoja"><div><span class="tag">Rellenar huecos</span></div>'
+                f'<div class="q">{html_q}</div></div>', unsafe_allow_html=True)
+
+
 def render_cloze(item):
     ok_cloze, motivo = validar_cloze(item)
     if not ok_cloze:
@@ -1809,9 +1789,7 @@ def render_cloze(item):
                 html_q += '<span class="blank">____</span>'
         if not n_huecos:
             html_q = esc(item["texto"])
-        st.markdown(
-            f'<div class="hoja"><div><span class="tag">Rellenar huecos</span></div>'
-            f'<div class="q">{html_q}</div></div>', unsafe_allow_html=True)
+        hoja_cloze(html_q)
 
         with st.form(f"form_{item['item_key']}", clear_on_submit=False):
             entradas = []
@@ -1841,9 +1819,7 @@ def render_cloze(item):
     if i == 0:
         html_q = esc(item["texto"]) + "<br>" + "".join(
             f'<span class="fill {"ok" if ok else "bad"}">{esc(r)}</span> ' for ok, r in zip(res["oks"], respuestas))
-    st.markdown(
-        f'<div class="hoja"><div><span class="tag">Rellenar huecos</span></div>'
-        f'<div class="q">{html_q}</div></div>', unsafe_allow_html=True)
+    hoja_cloze(html_q)
 
     if res["ok"]:
         st.markdown('<div class="veredicto ok">Correcto</div>', unsafe_allow_html=True)
@@ -1982,8 +1958,11 @@ def pantalla_resumen():
             st.markdown(f'<h3 style="margin-top:0 !important">Para repasar ({len(errores)})</h3>', unsafe_allow_html=True)
             for e in errores:
                 q, a = resumen_item(e)
+                expl = e.get("explicacion") if e["tipo"] == "test" else None
                 st.markdown(f'<div class="fallo"><div class="t">{esc(q)}</div>'
-                            f'<div class="m"><b>{esc(a)}</b></div></div>', unsafe_allow_html=True)
+                            f'<div class="m"><b>{esc(a)}</b>'
+                            + (f'<br>{esc(reescribir_letras_opcion(expl, list(range(len(e["opciones"])))))}' if expl else "")
+                            + '</div></div>', unsafe_allow_html=True)
             st.write("")
             if st.button(f"Repasar estos {len(errores)} ahora", type="primary", use_container_width=True,
                          key="repasar_errores"):
@@ -2012,8 +1991,8 @@ def listar_simulacros():
                        ORDER BY t.fecha_generacion DESC, t.id DESC""")
 
 
-def iniciar_simulacro(test_id, nombre, minutos):
-    items = cargar_test_preparado(test_id)
+def iniciar_simulacro(test_id, nombre, minutos, n_preguntas):
+    items = cargar_test_preparado(test_id, n_preguntas)
     items = [i for i in items if i and i.get("opciones")]
     if not items:
         return False
@@ -2096,8 +2075,9 @@ def _sim_terminar(por_tiempo=False):
                 (attempt_id, hoy_iso(), it.get("pregunta_id") or it["item_key"],
                  it["item_key"], d["estado"], letra_e, letra_c)))
         ejecutar_lote(conn, sentencias)
-    except Exception:
-        pass
+        ss.pop("sim_aviso", None)
+    except Exception as exc:
+        ss["sim_aviso"] = f"No se pudo guardar el detalle del intento ({exc}). El repaso espaciado sí se actualizó."
     total = len(items)
     neta = aciertos - fallos / 3
     usado = min(ss.get("sim_duracion", 0), max(0, int(time.time() - ss.get("sim_inicio", time.time()))))
@@ -2288,6 +2268,8 @@ def pantalla_simulacro_resumen():
             f'Tiempo usado: {_fmt_mmss(r["usado"])}. '
             f'Fallos y blancos quedan registrados en el repaso espaciado.</p>',
             unsafe_allow_html=True)
+        if ss.get("sim_aviso"):
+            st.warning(ss["sim_aviso"])
         st.button("Volver al inicio", use_container_width=True,
                   key="sim_volver", on_click=_salir)
     with der:
@@ -2333,6 +2315,28 @@ def mapa_actividad(datos):
     return f'<div class="mapa">{celdas}</div>'
 
 
+def cifras(*pares):
+    """Fila de cifras: (valor, etiqueta)."""
+    return ('<div class="cifras">' + "".join(f"<div><b>{v}</b><span>{e}</span></div>" for v, e in pares) + "</div>")
+
+
+def dias_racha(n):
+    return "día de racha" if n == 1 else "días de racha"
+
+
+def paneles_actividad_estado(s, clave=""):
+    """Mapa de los últimos 14 días y barra de estado de los ítems."""
+    datos = actividad(14)
+    with panel("mapa" + clave):
+        st.markdown('<div class="sub">Últimos 14 días</div>'
+                    f'<div class="nota">{sum(n for _, n in datos)} respuestas</div>', unsafe_allow_html=True)
+        st.markdown(mapa_actividad(datos), unsafe_allow_html=True)
+    with panel("estado" + clave):
+        st.markdown('<div class="sub">Estado de tus ítems</div>', unsafe_allow_html=True)
+        st.markdown(barra_estados(s["dom"], s["prog"], s["porap"], s["nuevo"])
+                    + leyenda(s["dom"], s["prog"], s["porap"], s["nuevo"]), unsafe_allow_html=True)
+
+
 def pantalla_hoy():
     s = stats_globales()
     izq, der = st.columns([3, 2], gap="large")
@@ -2346,7 +2350,7 @@ def pantalla_hoy():
                 titular = f"Hoy tocan {plural(s['repasos'], 'repaso', 'repasos')}."
             else:
                 titular = (f"Hoy tocan {plural(s['repasos'], 'repaso', 'repasos')} "
-                           f"y quedan {plural(s['nuevo'], 'ítem nuevo', 'ítems nuevos')} sin empezar.")
+                           f"y {plural(s['nuevos_hoy'], 'ítem nuevo', 'ítems nuevos')} del test de hoy.")
             st.markdown(f'<h1 class="titular">{titular}</h1>'
                         '<p class="lead">Ítems nuevos: los del test que toca hoy, más los repasos vencidos.</p>',
                         unsafe_allow_html=True)
@@ -2373,22 +2377,11 @@ def pantalla_hoy():
 
         dom_pct = round(s["dom"] / s["n"] * 100) if s["n"] else 0
         prec = f"{s['precision']:.0f}%" if s["precision"] is not None else "—"
-        st.markdown(
-            f'<div class="cifras"><div><b>{s["racha"]}</b><span>{"día" if s["racha"] == 1 else "días"} de racha</span></div>'
-            f'<div><b>{s["hechas_hoy"]}</b><span>hechas hoy</span></div>'
-            f'<div><b>{dom_pct}%</b><span>dominado</span></div>'
-            f'<div><b>{prec}</b><span>precisión</span></div></div>', unsafe_allow_html=True)
+        st.markdown(cifras((s["racha"], dias_racha(s["racha"])), (s["hechas_hoy"], "hechas hoy"),
+                           (f"{dom_pct}%", "dominado"), (prec, "precisión")), unsafe_allow_html=True)
 
     with der:
-        datos = actividad(14)
-        with panel("mapa"):
-            st.markdown('<div class="sub">Últimos 14 días</div>'
-                        f'<div class="nota">{sum(n for _, n in datos)} respuestas</div>', unsafe_allow_html=True)
-            st.markdown(mapa_actividad(datos), unsafe_allow_html=True)
-        with panel("estado"):
-            st.markdown('<div class="sub">Estado de tus ítems</div>', unsafe_allow_html=True)
-            st.markdown(barra_estados(s["dom"], s["prog"], s["porap"], s["nuevo"])
-                        + leyenda(s["dom"], s["prog"], s["porap"], s["nuevo"]), unsafe_allow_html=True)
+        paneles_actividad_estado(s)
 
     st.markdown("### Por bloque")
     filas = ""
@@ -2419,7 +2412,11 @@ TIPOS_PRACTICA = {
     "simulacro": "Simulacros",
     "debiles": "Puntos débiles",
 }
+if EXAMENES_OFICIALES_ACTIVOS:
+    TIPOS_PRACTICA.update({"examen": "Exámenes oficiales", "supuesto": "Supuestos prácticos"})
 DESC_PRACTICA = {
+    "examen": "Convocatorias anteriores, en el orden original.",
+    "supuesto": "Cada supuesto con su enunciado al lado.",
     "test": "Preguntas tipo oposición del ámbito que elijas.",
     "flash": "Anverso y reverso, y frases con huecos.",
     "cloze": "Frases con huecos para rellenar.",
@@ -2540,7 +2537,7 @@ def pantalla_practicar():
             if st.button("Empezar simulacro", type="primary", use_container_width=True,
                          key="go_simulacro"):
                 nombre = elegido["nombre"] or etiqueta_test_preparado(elegido)
-                if iniciar_simulacro(elegido["id"], nombre, minutos):
+                if iniciar_simulacro(elegido["id"], nombre, minutos, n_preg):
                     st.rerun()
                 st.warning("Ese simulacro no tiene preguntas cargadas.")
             return
@@ -2612,16 +2609,19 @@ def pantalla_practicar():
             etiqueta_a = st.selectbox("Ámbito", etiquetas, key="prac_ambito")
             ambito = dict(ambitos)[etiqueta_a]
             if tipo in ("test", "mixto"):
-                st.caption("Procedencia de las preguntas")
-                p = st.radio("Procedencia", ["Elaboradas"], horizontal=True,
-                             label_visibility="collapsed", key="pill_procedencia")
-                procedencia = {"De examen": "examen", "Elaboradas": "elaborada"}.get(p)
-                st.caption("Exámenes oficiales a cero hasta finalizar el temario.")
+                if EXAMENES_OFICIALES_ACTIVOS:
+                    st.caption("Procedencia de las preguntas")
+                    p = st.radio("Procedencia", ["Todas", "De examen", "Elaboradas"], horizontal=True,
+                                 label_visibility="collapsed", key="pill_procedencia")
+                    procedencia = {"De examen": "examen", "Elaboradas": "elaborada"}.get(p)
+                else:
+                    procedencia = "elaborada"
+                    st.caption("Exámenes oficiales a cero hasta finalizar el temario.")
                 d = st.radio("Dificultad", ["Todas", "Baja", "Media", "Alta"], horizontal=True,
                              label_visibility="collapsed", key="pill_dificultad")
                 dificultad = None if d == "Todas" else d.lower()
             disponibles = contar_disponibles(tipo, ambito, dificultad, procedencia)
-            titulo = {"test": "Test", "flash": "Flashcards", "cloze": "Cloze", "cuadros": "Cuadros", "mixto": "Mixto"}[tipo]
+            titulo = TIPOS_PRACTICA[tipo]
 
             def items_fn(n, tipo=tipo, ambito=ambito, dificultad=dificultad, procedencia=procedencia):
                 if tipo == "test":
@@ -2630,8 +2630,6 @@ def pantalla_practicar():
                     return cargar_flashcards(ambito, n)
                 if tipo == "cloze":
                     return cargar_flashcards(ambito, n, modo="cloze")
-                if tipo == "cuadros":
-                    return cargar_cuadros(ambito, n)
                 mezcla = (cargar_tests(ambito, dificultad, n, procedencia) + cargar_flashcards(ambito, n)
                           + cargar_cuadros(ambito, n))
                 random.shuffle(mezcla)
@@ -2832,23 +2830,12 @@ def pantalla_progreso():
     cabecera("Progreso", "Constancia, precisión y puntos débiles.")
 
     prec = f"{s['precision']:.0f}%" if s["precision"] is not None else "—"
-    st.markdown(
-        f'<div class="cifras"><div><b>{s["racha"]}</b><span>{"día" if s["racha"] == 1 else "días"} de racha</span></div>'
-        f'<div><b>{s["n"]}</b><span>ítems en total</span></div>'
-        f'<div><b>{s["dom"]}</b><span>dominados</span></div>'
-        f'<div><b>{prec}</b><span>precisión</span></div></div>', unsafe_allow_html=True)
+    st.markdown(cifras((s["racha"], dias_racha(s["racha"])), (s["n"], "ítems en total"),
+                       (s["dom"], "dominados"), (prec, "precisión")), unsafe_allow_html=True)
 
     izq, der = st.columns([2, 3], gap="large")
     with izq:
-        datos = actividad(14)
-        with panel("actividad"):
-            st.markdown('<div class="sub">Últimos 14 días</div>'
-                        f'<div class="nota">{sum(n for _, n in datos)} respuestas</div>', unsafe_allow_html=True)
-            st.markdown(mapa_actividad(datos), unsafe_allow_html=True)
-        with panel("estado_p"):
-            st.markdown('<div class="sub">Estado de tus ítems</div>', unsafe_allow_html=True)
-            st.markdown(barra_estados(s["dom"], s["prog"], s["porap"], s["nuevo"])
-                        + leyenda(s["dom"], s["prog"], s["porap"], s["nuevo"]), unsafe_allow_html=True)
+        paneles_actividad_estado(s, "_p")
 
     with der:
         st.markdown('<h3 style="margin-top:0 !important">Puntos débiles</h3>', unsafe_allow_html=True)
@@ -2895,9 +2882,12 @@ def barra_superior(en_sesion=False):
                 st.toggle("Solo preguntas verificadas", key="solo_verif",
                           help="Oculta del repaso y de la práctica libre las preguntas sin verificar. "
                                "Los exámenes y supuestos oficiales las incluyen siempre.")
+                st.toggle("Parar al fallar", key="parar_al_fallar",
+                          help="Tras un fallo se queda en pantalla con la explicación y el tema a repasar. "
+                               "Desactivado, la sesión avanza sola y los fallos salen al final con su explicación.")
                 st.caption("Ítems nuevos: los del test que toca cada día, más repasos vencidos. "
                            "Exámenes oficiales a cero hasta finalizar el temario.")
-                st.caption(f"Versión 0.5. Base de datos: {nombre_bd()}")
+                st.caption(f"Versión 0.6. Base de datos: {nombre_bd()}")
 
 
 # ============================================================
