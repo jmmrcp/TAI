@@ -2839,25 +2839,52 @@ def _fallos(hoy=False):
 
 def _formatear_explicacion(texto):
     """Explicación de una pregunta con formato: cada opción A-D en su línea
-    (la correcta resaltada) y la trampa principal aparte, en vez de un bloque
-    corrido (Joe, 2027-01-01: «Les falta formato»)."""
+    (la correcta resaltada) y la trampa aparte, en vez de un bloque corrido
+    (Joe, 2027-01-01: «Les falta formato»).
+
+    Conservador: solo se parte en opciones si el patrón es limpio (letras sin
+    repetir); si la explicación cita opciones en prosa («A) y C) atribuyen…,
+    y A) y B) le asignan…») se deja como párrafo, que es como se lee bien.
+    """
     texto = (texto or "").strip()
+    if texto in ("", "{}", "[]", "None"):
+        return ('<p style="margin:8px 0">Sin explicación registrada todavía: '
+                'la corrección ampliada llega en el resumen de fallos de la noche.</p>')
     trampa = ""
-    m = re.search(r"\bTrampa principal\s*:\s*", texto)
+    m = re.search(r"\bTrampa(?: principal)?\s*:\s*", texto)
     if m:
         trampa = texto[m.end():].strip()
         texto = texto[:m.start()].strip()
+        # Formato simulacro: «…caen en la trampa: X. Trampa: X.» repite X;
+        # se quita la repetición del cuerpo y queda solo el bloque de trampa.
+        if trampa and trampa in texto:
+            texto = re.sub(r"\s*Las opciones [^.]*caen en la trampa:\s*" + re.escape(trampa),
+                           "", texto).strip()
+            if trampa in texto:
+                texto = texto.replace(trampa, "").strip(" .")
+                if texto:
+                    texto += "."
     marcas = list(re.finditer(r"(?:^|(?<=\s))([A-D])\)\s+", texto))
-    partes = []
-    if len(marcas) >= 2:
+    letras = [marca.group(1) for marca in marcas]
+    opciones = []
+    intro = ""
+    if len(marcas) >= 3 and len(set(letras)) == len(letras):
         intro = texto[:marcas[0].start()].strip()
-        if intro:
-            partes.append(f'<p style="margin:8px 0">{esc(intro)}</p>')
-        opciones = []
         for i, marca in enumerate(marcas):
             fin = marcas[i + 1].start() if i + 1 < len(marcas) else len(texto)
-            cuerpo = texto[marca.end():fin].strip()
-            opciones.append((marca.group(1), cuerpo))
+            opciones.append((marca.group(1), texto[marca.end():fin].strip()))
+    elif len(marcas) == 1 and marcas[0].start() == 0:
+        # «B) es correcta: …. La A …. La C …. La D ….»: también es lista.
+        resto = texto[marcas[0].end():]
+        trozos = re.split(r"(?<=\. )La ([A-D]) ", resto)
+        if len(trozos) >= 5:
+            opciones.append((letras[0], trozos[0].strip()))
+            for i in range(1, len(trozos) - 1, 2):
+                opciones.append((trozos[i], trozos[i + 1].strip()))
+    partes = []
+    if opciones:
+        if intro:
+            partes.append(f'<p style="margin:8px 0">{esc(intro)}</p>')
         items = ""
         for letra, cuerpo in sorted(opciones):
             clase = " correcta" if re.match(r"es correcta\b", cuerpo, re.IGNORECASE) else ""

@@ -306,3 +306,26 @@ def test_formatear_explicacion_tarjeta_fallo():
     assert app._formatear_explicacion("Sin opciones, solo texto.") == \
         '<p style="margin:8px 0">Sin opciones, solo texto.</p>'
     assert "&lt;script&gt;" in app._formatear_explicacion("A) <script> B) vale")
+
+
+def test_formatear_explicacion_prosa_y_simulacro():
+    # Joe, 2027-01-01: «No todo se ve bien». Opciones citadas en prosa no se
+    # parten (salían filas «A · y» duplicadas) y la trampa del formato
+    # simulacro no se repite dos veces.
+    html = app._formatear_explicacion(
+        "D) reúne los tres rasgos. A) y C) atribuyen el estándar a WHATWG, "
+        "y A) y B) le asignan una representación visual que no tiene. "
+        "Trampa principal: Atribuir representación visual a la semántica.")
+    assert "expl-opciones" not in html
+    assert '<div class="trampa">' in html
+    html = app._formatear_explicacion(
+        "La A es correcta: /27 deja 5 bits. Las opciones B, C y D caen en "
+        "la trampa: bloques de 32. Trampa: bloques de 32.")
+    assert html.count("bloques de 32") == 1
+    assert '<div class="trampa"><b>Trampa principal:</b> bloques de 32.</div>' in html
+    html = app._formatear_explicacion(
+        "B) es correcta: son secretas. La A les atribuye lo reservado. "
+        "La C otra cosa. La D elimina el secreto.")
+    assert html.count('<li class="opcion') == 4
+    assert '<li class="opcion correcta"><b class="letra">B</b>' in html
+    assert "{}" not in app._formatear_explicacion("{}")
