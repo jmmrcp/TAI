@@ -897,18 +897,23 @@ def solo_verificadas():
 # elementos de repaso vencidos. No hay cupo genérico diario.
 # Exámenes oficiales a cero: sin repasos ni prácticas de examen hasta
 # finalizar el temario.
-EXAMENES_OFICIALES_ACTIVOS = False
+EXAMENES_OFICIALES_ACTIVOS = False  # valor por defecto del selector de Ajustes (Joe, 2027-01-01)
 ORIGEN_ELABORADA = "('ingesta-inicial', 'tai-test')"
+
+
+def examenes_activos():
+    """Selector «Exámenes oficiales» de Ajustes; por defecto, desactivado."""
+    return bool(st.session_state.get("examenes_oficiales", EXAMENES_OFICIALES_ACTIVOS))
 
 
 def filtro_origen(procedencia=None):
     """Condición SQL sobre preguntas.origen. Con los exámenes oficiales desactivados solo hay
     elaboradas; activados, `procedencia` ('examen' | 'elaborada' | None = todas) filtra de verdad."""
-    if procedencia == "examen" and not EXAMENES_OFICIALES_ACTIVOS:
+    if procedencia == "examen" and not examenes_activos():
         return " AND 1 = 0"
     if procedencia == "examen":
         return f" AND (pv.origen IS NULL OR pv.origen NOT IN {ORIGEN_ELABORADA})"
-    if procedencia == "elaborada" or not EXAMENES_OFICIALES_ACTIVOS:
+    if procedencia == "elaborada" or not examenes_activos():
         return f" AND pv.origen IN {ORIGEN_ELABORADA}"
     return ""
 
@@ -2439,8 +2444,12 @@ TIPOS_PRACTICA = {
     "simulacro": "Simulacros",
     "debiles": "Puntos débiles",
 }
-if EXAMENES_OFICIALES_ACTIVOS:
-    TIPOS_PRACTICA.update({"examen": "Exámenes oficiales", "supuesto": "Supuestos prácticos"})
+def tipos_practica():
+    """Tipos de Practicar según el selector de exámenes oficiales de Ajustes."""
+    tipos = dict(TIPOS_PRACTICA)
+    if examenes_activos():
+        tipos.update({"examen": "Exámenes oficiales", "supuesto": "Supuestos prácticos"})
+    return tipos
 DESC_PRACTICA = {
     "examen": "Convocatorias anteriores, en el orden original.",
     "supuesto": "Cada supuesto con su enunciado al lado.",
@@ -2526,7 +2535,10 @@ def pantalla_practicar():
     izq, der = st.columns([2, 3], gap="large")
 
     with izq:
-        tipo = st.radio("Tipo", list(TIPOS_PRACTICA), format_func=TIPOS_PRACTICA.get,
+        tipos = tipos_practica()
+        if st.session_state.get("tipo_practica") not in tipos:
+            st.session_state["tipo_practica"] = "test"
+        tipo = st.radio("Tipo", list(tipos), format_func=tipos.get,
                         key="tipo_practica", label_visibility="collapsed")
 
     ambitos = opciones_ambito()
@@ -2536,7 +2548,7 @@ def pantalla_practicar():
 
     items_fn, titulo, disponibles, ordenado = None, "", 0, False
     with der, panel("lanzador"):
-        st.markdown(f'<div class="sub">{TIPOS_PRACTICA[tipo]}</div><div class="nota">{DESC_PRACTICA[tipo]}</div>',
+        st.markdown(f'<div class="sub">{tipos[tipo]}</div><div class="nota">{DESC_PRACTICA[tipo]}</div>',
                     unsafe_allow_html=True)
         ambito, dificultad, procedencia = ("todo", None), None, None
         if tipo == "simulacro":
@@ -2636,7 +2648,7 @@ def pantalla_practicar():
             etiqueta_a = st.selectbox("Ámbito", etiquetas, key="prac_ambito")
             ambito = dict(ambitos)[etiqueta_a]
             if tipo in ("test", "mixto"):
-                if EXAMENES_OFICIALES_ACTIVOS:
+                if examenes_activos():
                     st.caption("Procedencia de las preguntas")
                     p = st.radio("Procedencia", ["Todas", "De examen", "Elaboradas"], horizontal=True,
                                  label_visibility="collapsed", key="pill_procedencia")
@@ -2648,7 +2660,7 @@ def pantalla_practicar():
                              label_visibility="collapsed", key="pill_dificultad")
                 dificultad = None if d == "Todas" else d.lower()
             disponibles = contar_disponibles(tipo, ambito, dificultad, procedencia)
-            titulo = TIPOS_PRACTICA[tipo]
+            titulo = tipos[tipo]
 
             def items_fn(n, tipo=tipo, ambito=ambito, dificultad=dificultad, procedencia=procedencia):
                 if tipo == "test":
@@ -2781,8 +2793,8 @@ def _fallos(hoy=False):
     salida = []
     for f in filas:
         q = preguntas.get(str(f["item_key"]).rsplit(":", 1)[-1]) if f["tipo"] == "test" else None
-        if q is not None and not q.get("origen"):
-            continue  # examen oficial: fuera hasta finalizar el temario
+        if q is not None and not q.get("origen") and not examenes_activos():
+            continue  # examen oficial: fuera con el selector de Ajustes apagado
         f = dict(f)
         f["enunciado"] = (q or {}).get("enunciado")
         f["explicacion"] = (q or {}).get("explicacion")
@@ -2912,8 +2924,13 @@ def barra_superior(en_sesion=False):
                 st.toggle("Parar al fallar", key="parar_al_fallar",
                           help="Tras un fallo se queda en pantalla con la explicación y el tema a repasar. "
                                "Desactivado, la sesión avanza sola y los fallos salen al final con su explicación.")
+                st.toggle("Exámenes oficiales", key="examenes_oficiales",
+                          help="Desactivado, los exámenes oficiales quedan a cero: sin repasos ni "
+                               "prácticas de examen. Activado, aparecen Exámenes oficiales y "
+                               "Supuestos prácticos en Practicar y entran en repasos y práctica.")
                 st.caption("Ítems nuevos: los del test que toca cada día, más repasos vencidos. "
-                           "Exámenes oficiales a cero hasta finalizar el temario.")
+                           + ("Exámenes oficiales activados." if examenes_activos()
+                              else "Exámenes oficiales a cero hasta finalizar el temario."))
                 st.caption(f"Versión 0.6. Base de datos: {nombre_bd()}")
 
 

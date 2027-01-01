@@ -271,3 +271,20 @@ def test_consulta_fila_de_version_anterior():
         assert filas[0]["repasos"] == 0
     finally:
         app.get_conn = original
+
+
+def test_selector_examenes_oficiales():
+    # Selector de Ajustes (Joe, 2027-01-01): apagado por defecto.
+    app.st.session_state.clear()
+    assert app.examenes_activos() is False
+    assert "examen" not in app.tipos_practica()
+    assert "supuesto" not in app.tipos_practica()
+    assert app.filtro_origen("examen") == " AND 1 = 0"
+    assert "pv.origen IN" in app.filtro_origen()
+    app.st.session_state["examenes_oficiales"] = True
+    assert app.examenes_activos() is True
+    assert app.tipos_practica()["examen"] == "Exámenes oficiales"
+    assert app.tipos_practica()["supuesto"] == "Supuestos prácticos"
+    assert "NOT IN" in app.filtro_origen("examen")
+    assert app.filtro_origen() == ""
+    app.st.session_state.clear()
