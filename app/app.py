@@ -968,6 +968,10 @@ def contar_nuevos_hoy():
             SELECT COUNT(*) {SRS_FROM}
             JOIN test_practica_preguntas tp ON tp.pregunta_id = pv.id AND tp.test_id = ?
             WHERE s.estado = 'sin-empezar' {srs_filtro()}""", (test_id,))[0][0]))
+    for tema_id in temas_cloze_obligatorio():
+        total += _entero(consulta(
+            "SELECT COUNT(*) FROM srs_items WHERE tipo = 'cloze' "
+            "AND estado = 'sin-empezar' AND tema_id = ?", (tema_id,))[0][0])
     return total
 
 
@@ -980,6 +984,11 @@ def claves_nuevos_hoy():
             JOIN test_practica_preguntas tp ON tp.pregunta_id = pv.id AND tp.test_id = ?
             WHERE s.estado = 'sin-empezar' {srs_filtro()}
             ORDER BY RANDOM() LIMIT 40""", (test_id,))]
+    for tema_id in temas_cloze_obligatorio():
+        claves += [r[0] for r in consulta(
+            "SELECT item_key FROM srs_items WHERE tipo = 'cloze' "
+            "AND estado = 'sin-empezar' AND tema_id = ? ORDER BY RANDOM()",
+            (tema_id,))]
     return claves
 
 
@@ -988,14 +997,34 @@ PID_SQL = ("CASE s.tipo WHEN 'test' THEN substr(s.item_key, 7 + length(s.tema_id
 SRS_FROM = f"FROM srs_items s LEFT JOIN preguntas pv ON pv.id = {PID_SQL}"
 
 
+def temas_cloze_obligatorio():
+    """Temas cuyo R4 o R5 ya toca (fecha en el nombre del test preparado):
+    desde R4 el cloze es obligatorio en el repaso (Joe, 2027-01-01)."""
+    hoy = date.today()
+    temas = []
+    for r in consulta("SELECT nombre, scope FROM tests_practica "
+                      "WHERE COALESCE(scope, '') <> 'simulacro'"):
+        m = re.search(r"· R([45]) · repaso (\d{2})/(\d{2})/(\d{4})\s*$", r["nombre"] or "")
+        if m and r["scope"]:
+            fecha = date(int(m.group(4)), int(m.group(3)), int(m.group(2)))
+            if fecha <= hoy:
+                temas.append(r["scope"])
+    return temas
+
+
 def srs_filtro():
-    # Repaso R: solo preguntas elaboradas de temas activos.
-    # Flashcards/cloze/cuadro quedan para prácticas. Exámenes oficiales
-    # fuera de repasos con el selector de Ajustes apagado (por defecto).
-    f = (" AND s.tipo = 'test'"
-         " AND s.tema_id IN (SELECT id FROM temas WHERE activo = 1)" + filtro_origen())
+    # Repaso R: preguntas elaboradas de temas activos. Flashcards quedan
+    # para prácticas; el cloze entra obligatorio desde R4. Exámenes
+    # oficiales fuera con el selector de Ajustes apagado (por defecto).
+    f = (" AND s.tema_id IN (SELECT id FROM temas WHERE activo = 1)"
+         " AND ((s.tipo = 'test'" + filtro_origen() + ")")
+    temas = temas_cloze_obligatorio()
+    if temas:
+        lista = ",".join("'" + t.replace("'", "''") + "'" for t in temas)
+        f += f" OR (s.tipo = 'cloze' AND s.tema_id IN ({lista}))"
+    f += ")"
     if solo_verificadas():
-        f += " AND pv.verificado = 1"
+        f += " AND (s.tipo = 'cloze' OR pv.verificado = 1)"
     return f
 
 
