@@ -295,6 +295,20 @@ h3 { font-size: 1.25rem !important; font-weight: 800 !important; margin: 1.6rem 
     color: var(--text); padding: 14px 16px; border-radius: 0 8px 8px 0; margin-bottom: 14px; }
 .tarjeta-fallo p, .tarjeta-fallo div { color: var(--text); }
 .tarjeta-fallo .meta { font-size: .85rem; color: var(--muted); }
+.tarjeta-fallo .pregunta { margin: 10px 0 4px 0; line-height: 1.55; }
+.tarjeta-fallo .pregunta b { font-family: var(--display); }
+.expl-opciones { list-style: none; margin: 8px 0 0 0; padding: 0; }
+.expl-opciones li { color: var(--text); display: flex; gap: .7rem; align-items: flex-start;
+    padding: .45rem .6rem; border-radius: 6px; line-height: 1.55; }
+.expl-opciones li + li { margin-top: 2px; }
+.expl-opciones .letra { flex: 0 0 auto; width: 1.7rem; height: 1.7rem; margin-top: .05rem;
+    border: 1.5px solid var(--muted); border-radius: 999px; display: flex; align-items: center;
+    justify-content: center; font-weight: 800; font-size: .85rem; color: var(--muted); }
+.expl-opciones li.correcta { background: var(--ok_bg); }
+.expl-opciones li.correcta .letra { background: var(--ok); border-color: var(--ok); color: var(--bg); }
+.expl-opciones li.correcta span { color: var(--text); }
+.trampa { color: var(--text); margin-top: 10px; padding: .55rem .8rem; border-left: 4px solid var(--mark);
+    background: color-mix(in srgb, var(--mark) 14%, var(--surface)); border-radius: 0 6px 6px 0; line-height: 1.55; }
 .fallo .t { font-weight: 700; }
 .fallo .m { color: var(--muted); font-size: .9rem; margin-top: .2rem; }
 .fallo .m b { color: var(--ok_text); }
@@ -2013,7 +2027,7 @@ def pantalla_resumen():
                 expl = e.get("explicacion") if e["tipo"] == "test" else None
                 st.markdown(f'<div class="fallo"><div class="t">{esc(q)}</div>'
                             f'<div class="m"><b>{esc(a)}</b>'
-                            + (f'<br>{esc(reescribir_letras_opcion(expl, list(range(len(e["opciones"])))))}' if expl else "")
+                            + (_formatear_explicacion(reescribir_letras_opcion(expl, list(range(len(e["opciones"]))))) if expl else "")
                             + '</div></div>', unsafe_allow_html=True)
             st.write("")
             if st.button(f"Repasar estos {len(errores)} ahora", type="primary", use_container_width=True,
@@ -2345,7 +2359,7 @@ def pantalla_simulacro_resumen():
                     f'<div class="fallo"><div class="t">{d["idx"] + 1}. {esc(it["enunciado"])}</div>'
                     f'<div class="m">Tu respuesta: {esc(tuya)}<br>'
                     f'<b>Correcta: {letra_ok}) {esc(it["opciones"][it["correcta"]])}</b>'
-                    + (f'<br>{esc(expl)}' if expl else "")
+                    + (_formatear_explicacion(expl) if expl else "")
                     + '</div></div>', unsafe_allow_html=True)
 
 
@@ -2823,6 +2837,40 @@ def _fallos(hoy=False):
     return salida
 
 
+def _formatear_explicacion(texto):
+    """Explicación de una pregunta con formato: cada opción A-D en su línea
+    (la correcta resaltada) y la trampa principal aparte, en vez de un bloque
+    corrido (Joe, 2027-01-01: «Les falta formato»)."""
+    texto = (texto or "").strip()
+    trampa = ""
+    m = re.search(r"\bTrampa principal\s*:\s*", texto)
+    if m:
+        trampa = texto[m.end():].strip()
+        texto = texto[:m.start()].strip()
+    marcas = list(re.finditer(r"(?:^|(?<=\s))([A-D])\)\s+", texto))
+    partes = []
+    if len(marcas) >= 2:
+        intro = texto[:marcas[0].start()].strip()
+        if intro:
+            partes.append(f'<p style="margin:8px 0">{esc(intro)}</p>')
+        opciones = []
+        for i, marca in enumerate(marcas):
+            fin = marcas[i + 1].start() if i + 1 < len(marcas) else len(texto)
+            cuerpo = texto[marca.end():fin].strip()
+            opciones.append((marca.group(1), cuerpo))
+        items = ""
+        for letra, cuerpo in sorted(opciones):
+            clase = " correcta" if re.match(r"es correcta\b", cuerpo, re.IGNORECASE) else ""
+            items += (f'<li class="opcion{clase}"><b class="letra">{letra}</b>'
+                      f'<span>{esc(cuerpo)}</span></li>')
+        partes.append(f'<ul class="expl-opciones">{items}</ul>')
+    elif texto:
+        partes.append(f'<p style="margin:8px 0">{esc(texto)}</p>')
+    if trampa:
+        partes.append(f'<div class="trampa"><b>Trampa principal:</b> {esc(trampa)}</div>')
+    return "".join(partes)
+
+
 def _tarjeta_fallo(f, hoy=False):
     color = (f.get("color") or "").lower()
     borde = ("#F9CE3F" if color == "naranja"
@@ -2834,9 +2882,9 @@ def _tarjeta_fallo(f, hoy=False):
     veces = f'{f["veces"]} {"vez hoy" if hoy and f["veces"] == 1 else "veces hoy" if hoy else "fallos"}'
     cuerpo = ""
     if f.get("enunciado"):
-        cuerpo += f'<p style="margin:8px 0"><strong>Pregunta:</strong> {esc(f["enunciado"])}</p>'
+        cuerpo += f'<p class="pregunta"><b>Pregunta:</b> {esc(f["enunciado"])}</p>'
     if f.get("explicacion"):
-        cuerpo += f'<p style="margin:8px 0">{esc(f["explicacion"])}</p>'
+        cuerpo += _formatear_explicacion(f["explicacion"])
     else:
         cuerpo += ('<p style="margin:8px 0">Sin explicación registrada todavía: '
                    'la corrección ampliada llega en el resumen de fallos de la noche.</p>')

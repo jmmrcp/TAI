@@ -288,3 +288,21 @@ def test_selector_examenes_oficiales():
     assert "NOT IN" in app.filtro_origen("examen")
     assert app.filtro_origen() == ""
     app.st.session_state.clear()
+
+
+def test_formatear_explicacion_tarjeta_fallo():
+    # Joe, 2027-01-01: «Les falta formato». Opciones en su línea, correcta
+    # resaltada y trampa aparte, ordenadas A-D aunque la correcta vaya primero.
+    html = app._formatear_explicacion(
+        "B) es correcta: se acuerda por el Consejo de Ministros. "
+        "A) invierte quién acuerda y quién propone. "
+        "C) sustituye el Real Decreto por una ley ordinaria. "
+        "D) sustituye el Consejo de Ministros por el Consejo de Estado. "
+        "Trampa principal: Acordar no es proponer.")
+    assert html.count('<li class="opcion') == 4
+    assert '<li class="opcion correcta"><b class="letra">B</b>' in html
+    assert html.index('letra">A') < html.index('letra">B') < html.index('letra">D')
+    assert '<div class="trampa"><b>Trampa principal:</b> Acordar no es proponer.</div>' in html
+    assert app._formatear_explicacion("Sin opciones, solo texto.") == \
+        '<p style="margin:8px 0">Sin opciones, solo texto.</p>'
+    assert "&lt;script&gt;" in app._formatear_explicacion("A) <script> B) vale")
