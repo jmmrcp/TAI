@@ -180,3 +180,69 @@ if __name__ == "__main__":
         if nombre.startswith("test_"):
             fn(); print("OK", nombre)
     print("Todas las pruebas pasan.")
+
+
+def test_simulacro_correccion_penalizacion_y_registro():
+    # Simulacro (Joe, 2026-12-27): error -1/3, blanco no penaliza en nota
+    # pero se registra «otra_vez» para que la telemetría vea la laguna.
+    registrados = []
+    original = app.actualizar_srs
+    app.actualizar_srs = lambda k, r, espejos=(): registrados.append((k, r))
+    try:
+        items = [{"item_key": f"test:tema-1:p{i}", "correcta": 0,
+                  "opciones": ["a", "b", "c", "d"], "espejos": ()} for i in range(4)]
+        app.st.session_state.clear()
+        app.st.session_state.update({
+            "items": items, "index": 0, "modo": "simulacro",
+            "sim_respuestas": {0: 0, 1: 1, 2: None},  # acierto, fallo, blanco, sin tocar
+            "sim_perms": [[0, 1, 2, 3]] * 4,
+            "sim_inicio": app.time.time() - 120, "sim_duracion": 3600,
+            "sim_deadline": app.time.time() + 3480, "sim_registrado": False,
+        })
+        app._sim_terminar()
+        r = app.st.session_state["sim_resultado"]
+        assert (r["aciertos"], r["fallos"], r["blancos"], r["total"]) == (1, 1, 2, 4)
+        assert abs(r["neta"] - (1 - 1 / 3)) < 1e-9
+        assert abs(r["sobre50"] - (1 - 1 / 3) / 4 * 50) < 1e-9
+        assert [x[1] for x in registrados] == ["bien", "otra_vez", "otra_vez", "otra_vez"]
+        assert app.st.session_state["modo"] == "simulacro_resumen"
+        # Doble terminar no duplica el registro.
+        app._sim_terminar()
+        assert len(registrados) == 4
+    finally:
+        app.actualizar_srs = original
+        app.st.session_state.clear()
+
+
+def test_simulacro_formato_reloj():
+    assert app._fmt_mmss(3600) == "60:00"
+    assert app._fmt_mmss(61) == "01:01"
+    assert app._fmt_mmss(-5) == "00:00"
+    assert "simulacro" in app.TIPOS_PRACTICA
+
+
+def test_stats_globales_conteos_como_texto_o_nulo():
+    # Regresión 2027-01-01: Turso devolvió conteos como texto/nulo y
+    # stats_globales reventó con TypeError en repasos + nuevos_hoy.
+    original_consulta = app.consulta
+    original_contar = app.contar_nuevos_hoy
+    def consulta_falsa(sql, params=()):
+        if "COUNT(*) AS n" in sql:
+            return [app._Fila(n="10", dom="1", prog="2", porap="3", nuevo="4",
+                              repasos="2", ac="5", fa=None)]
+        if "MIN(fecha)" in sql:
+            return [["3"]]
+        if "SUM(respuesta" in sql:
+            return [app._Fila(ok="8", ko="2")]
+        if "DISTINCT fecha" in sql:
+            return []
+        return [["7"]]
+    app.consulta = consulta_falsa
+    app.contar_nuevos_hoy = lambda: "3"
+    try:
+        s = app.stats_globales()
+        assert s["repasos"] == 2 and s["nuevos_hoy"] == 3 and s["hoy"] == 5
+        assert s["fa"] == 0 and s["precision"] == 80.0
+    finally:
+        app.consulta = original_consulta
+        app.contar_nuevos_hoy = original_contar

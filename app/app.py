@@ -903,10 +903,10 @@ def contar_nuevos_hoy():
     """Cuántos nuevos se sirven hoy (misma regla que claves_nuevos_hoy, sin traer las filas)."""
     total = 0
     for test_id in tests_que_tocan_hoy():
-        total += min(40, consulta(f"""
+        total += min(40, int(consulta(f"""
             SELECT COUNT(*) {SRS_FROM}
             JOIN test_practica_preguntas tp ON tp.pregunta_id = pv.id AND tp.test_id = ?
-            WHERE s.estado = 'sin-empezar' {srs_filtro()}""", (test_id,))[0][0])
+            WHERE s.estado = 'sin-empezar' {srs_filtro()}""", (test_id,))[0][0] or 0))
     return total
 
 
@@ -945,8 +945,8 @@ def srs_filtrado():
 
 def nuevos_introducidos_hoy():
     """Ítems cuya primera respuesta de la historia es de hoy."""
-    return consulta("""SELECT COUNT(*) FROM (SELECT item_key FROM srs_historial
-                       GROUP BY item_key HAVING MIN(fecha) = ?)""", (hoy_iso(),))[0][0]
+    return int(consulta("""SELECT COUNT(*) FROM (SELECT item_key FROM srs_historial
+                       GROUP BY item_key HAVING MIN(fecha) = ?)""", (hoy_iso(),))[0][0] or 0)
 
 
 # ============================================================
@@ -966,9 +966,13 @@ def stats_globales():
                COALESCE(SUM(s.veces_fallada), 0) AS fa
         {SRS_FROM} WHERE 1 = 1 {srs_filtro()}
     """, (hoy,))[0])
-    s["hechas_hoy"] = consulta("SELECT COUNT(*) FROM srs_historial WHERE fecha = ?", (hoy,))[0][0]
-    s["nuevos_hechos"] = nuevos_introducidos_hoy()
-    s["nuevos_hoy"] = contar_nuevos_hoy()
+    # Turso puede devolver conteos como texto o nulos según la expresión:
+    # se fuerzan a int en la frontera para que la aritmética no reviente.
+    for k in ("n", "dom", "prog", "porap", "nuevo", "repasos", "ac", "fa"):
+        s[k] = int(s.get(k) or 0)
+    s["hechas_hoy"] = int(consulta("SELECT COUNT(*) FROM srs_historial WHERE fecha = ?", (hoy,))[0][0] or 0)
+    s["nuevos_hechos"] = int(nuevos_introducidos_hoy() or 0)
+    s["nuevos_hoy"] = int(contar_nuevos_hoy() or 0)
     s["hoy"] = s["repasos"] + s["nuevos_hoy"]
     # Precisión desde el historial de respuestas, no de los contadores
     # acumulados por ítem (que cuentan «difícil» como fallo y mezclan espejos).
@@ -976,8 +980,9 @@ def stats_globales():
     h = consulta("""SELECT COALESCE(SUM(respuesta IN ('bien', 'facil')), 0) AS ok,
                            COALESCE(SUM(respuesta = 'otra_vez'), 0) AS ko
                     FROM srs_historial""")[0]
-    resp = h["ok"] + h["ko"]
-    s["precision"] = (h["ok"] / resp * 100) if resp else None
+    ok, ko = int(h["ok"] or 0), int(h["ko"] or 0)
+    resp = ok + ko
+    s["precision"] = (ok / resp * 100) if resp else None
     s["racha"] = racha()
     return s
 
@@ -995,7 +1000,7 @@ def racha():
 
 
 def actividad(dias=14):
-    cuentas = {r[0]: r[1] for r in consulta(
+    cuentas = {r[0]: int(r[1] or 0) for r in consulta(
         "SELECT fecha, COUNT(*) FROM srs_historial GROUP BY fecha")}
     hoy = date.today()
     return [((hoy - timedelta(days=i)), cuentas.get((hoy - timedelta(days=i)).isoformat(), 0))
