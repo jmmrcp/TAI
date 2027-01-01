@@ -329,3 +329,16 @@ def test_formatear_explicacion_prosa_y_simulacro():
     assert html.count('<li class="opcion') == 4
     assert '<li class="opcion correcta"><b class="letra">B</b>' in html
     assert "{}" not in app._formatear_explicacion("{}")
+
+
+def test_formatear_explicacion_opciones_agrupadas():
+    # Joe, 2027-01-01: «NO todas». «A) y D) describen…, y B) acierta…» es
+    # prosa agrupada: párrafo, no filas «A · y».
+    html = app._formatear_explicacion(
+        "C) une parte de un elemento con selector::pseudoelemento. "
+        "A) y D) describen pseudo-clases de estado, y B) acierta el "
+        "concepto pero usa un solo dos puntos. "
+        "Trampa principal: Confundir :: parte con : estado.")
+    assert "expl-opciones" not in html
+    assert "A) y D) describen pseudo-clases de estado" in html
+    assert '<div class="trampa">' in html

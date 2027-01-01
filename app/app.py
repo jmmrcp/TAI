@@ -2869,10 +2869,19 @@ def _formatear_explicacion(texto):
     opciones = []
     intro = ""
     if len(marcas) >= 3 and len(set(letras)) == len(letras):
-        intro = texto[:marcas[0].start()].strip()
+        candidatas = []
         for i, marca in enumerate(marcas):
             fin = marcas[i + 1].start() if i + 1 < len(marcas) else len(texto)
-            opciones.append((marca.group(1), texto[marca.end():fin].strip()))
+            candidatas.append((marca.group(1), texto[marca.end():fin].strip()))
+        # Opciones agrupadas en prosa («A) y D) describen…, y B) acierta…»):
+        # partirlas deja filas «A · y». Esas se quedan como párrafo.
+        agrupada = any(marca.start() >= 2 and texto[marca.start() - 2:marca.start()] == "y "
+                       for marca in marcas)
+        rota = any(not cuerpo or cuerpo == "y" or cuerpo.endswith((", y", " y"))
+                   for _, cuerpo in candidatas)
+        if not agrupada and not rota:
+            intro = texto[:marcas[0].start()].strip()
+            opciones = candidatas
     elif len(marcas) == 1 and marcas[0].start() == 0:
         # «B) es correcta: …. La A …. La C …. La D ….»: también es lista.
         resto = texto[marcas[0].end():]
