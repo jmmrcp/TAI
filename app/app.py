@@ -895,8 +895,8 @@ def solo_verificadas():
 # Joe, 2026-12-31: los ítems nuevos del día son los de los test que tocan
 # ese día (test preparado con «repaso dd/mm/aaaa» = hoy), incluidos los
 # elementos de repaso vencidos. No hay cupo genérico diario.
-# Exámenes oficiales a cero: sin repasos ni prácticas de examen hasta
-# finalizar el temario.
+# Exámenes oficiales según el selector de Ajustes, apagado por defecto:
+# apagado, sin repasos ni prácticas de examen.
 EXAMENES_OFICIALES_ACTIVOS = False  # valor por defecto del selector de Ajustes (Joe, 2027-01-01)
 ORIGEN_ELABORADA = "('ingesta-inicial', 'tai-test')"
 
@@ -956,8 +956,8 @@ SRS_FROM = f"FROM srs_items s LEFT JOIN preguntas pv ON pv.id = {PID_SQL}"
 
 def srs_filtro():
     # Repaso R: solo preguntas elaboradas de temas activos.
-    # Flashcards/cloze/cuadro quedan para prácticas. Exámenes oficiales a
-    # cero (Joe, 2026-12-31): fuera de repasos hasta finalizar el temario.
+    # Flashcards/cloze/cuadro quedan para prácticas. Exámenes oficiales
+    # fuera de repasos con el selector de Ajustes apagado (por defecto).
     f = (" AND s.tipo = 'test'"
          " AND s.tema_id IN (SELECT id FROM temas WHERE activo = 1)" + filtro_origen())
     if solo_verificadas():
@@ -1265,7 +1265,7 @@ def filtro_preguntas(ambito, dificultad=None, procedencia=None):
     if dificultad:
         sql += " AND p.dificultad = ?"
         pr.append(dificultad)
-    # Exámenes oficiales a cero hasta finalizar el temario (Joe, 2026-12-31).
+    # Exámenes oficiales según el selector de Ajustes, apagado por defecto.
     sql += filtro_origen(procedencia).replace("pv.origen", "p.origen")
     return sql, pr
 
@@ -2655,7 +2655,7 @@ def pantalla_practicar():
                     procedencia = {"De examen": "examen", "Elaboradas": "elaborada"}.get(p)
                 else:
                     procedencia = "elaborada"
-                    st.caption("Exámenes oficiales a cero hasta finalizar el temario.")
+                    st.caption("Exámenes oficiales desactivados en Ajustes.")
                 d = st.radio("Dificultad", ["Todas", "Baja", "Media", "Alta"], horizontal=True,
                              label_visibility="collapsed", key="pill_dificultad")
                 dificultad = None if d == "Todas" else d.lower()
@@ -2772,8 +2772,8 @@ def pantalla_temario():
 
 
 def _fallos(hoy=False):
-    """Fallos (otra_vez) por concepto desde el historial SRS, sin examen oficial
-    (preguntas con origen nulo) hasta finalizar el temario."""
+    """Fallos (otra_vez) por concepto desde el historial SRS; los de examen
+    oficial (origen nulo) solo salen con el selector de Ajustes encendido."""
     cond = "AND h.fecha = date('now', 'localtime')" if hoy else ""
     filas = consulta(f"""
         SELECT i.concepto_id, c.nombre AS concepto, t.numero AS tema_numero,
@@ -2930,7 +2930,7 @@ def barra_superior(en_sesion=False):
                                "Supuestos prácticos en Practicar y entran en repasos y práctica.")
                 st.caption("Ítems nuevos: los del test que toca cada día, más repasos vencidos. "
                            + ("Exámenes oficiales activados." if examenes_activos()
-                              else "Exámenes oficiales a cero hasta finalizar el temario."))
+                              else "Exámenes oficiales desactivados."))
                 st.caption(f"Versión 0.6. Base de datos: {nombre_bd()}")
 
 
