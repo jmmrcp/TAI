@@ -68,7 +68,7 @@ PALETAS = {
         "mark": "#FFD43B", "mark_soft": "#FFF0AD", "on_mark": "#14201B",
         "ok": "#1E8E4E", "ok_bg": "#DDF3E6", "ok_text": "#146B3A",
         "bad": "#C93A2E", "bad_bg": "#FBE3E0", "bad_text": "#A12A20",
-        "warn": "#B26A00", "warn_bg": "#FFEACB",
+        "warn": "#B26A00", "warn_bg": "#FFEACB", "warn_text": "#7A4D00",
         "margen": "#CDD5CF",
         "scheme": "light",
     },
@@ -78,7 +78,7 @@ PALETAS = {
         "mark": "#FFD43B", "mark_soft": "#4A4519", "on_mark": "#14201B",
         "ok": "#62D48D", "ok_bg": "#1A3A28", "ok_text": "#7FE0A3",
         "bad": "#FF8F80", "bad_bg": "#432220", "bad_text": "#FF9F92",
-        "warn": "#FFC45C", "warn_bg": "#43361A",
+        "warn": "#FFC45C", "warn_bg": "#43361A", "warn_text": "#FFC45C",
         "margen": "#34493F",
         "scheme": "dark",
     },
@@ -287,6 +287,14 @@ h3 { font-size: 1.25rem !important; font-weight: 800 !important; margin: 1.6rem 
 .peso { height: 4px; background: var(--surface2); border-radius: 2px; margin: .1rem 0 .5rem 0; max-width: 14rem; }
 .peso > div { height: 100%; background: var(--text); border-radius: 2px; }
 .fallo { padding: .7rem 0; border-bottom: 1px solid var(--border); }
+/* Tarjeta de fallo (Puntos débiles): fondo mezclado sobre la superficie del
+   tema, para que en oscuro no quede texto claro sobre fondo claro
+   (Joe, 2027-01-01: «El tema oscuro no está bien»). */
+.tarjeta-fallo { border-left: 5px solid var(--borde-fallo, var(--border));
+    background: color-mix(in srgb, var(--borde-fallo, var(--border)) 14%, var(--surface));
+    color: var(--text); padding: 14px 16px; border-radius: 0 8px 8px 0; margin-bottom: 14px; }
+.tarjeta-fallo p, .tarjeta-fallo div { color: var(--text); }
+.tarjeta-fallo .meta { font-size: .85rem; color: var(--muted); }
 .fallo .t { font-weight: 700; }
 .fallo .m { color: var(--muted); font-size: .9rem; margin-top: .2rem; }
 .fallo .m b { color: var(--ok_text); }
@@ -375,7 +383,18 @@ li[role="option"]:hover, li[aria-selected="true"] { background: var(--mark_soft)
 [data-testid="stSlider"] [data-testid="stSliderThumbValue"] { color: var(--text) !important; font-weight: 800; }
 [data-testid="stForm"] { border: none !important; padding: 0 !important; background: transparent !important; }
 [data-testid="stCheckbox"] label p { color: var(--text) !important; }
-[data-testid="stCheckbox"] label:has(input:checked) > div:nth-of-type(1) { background: var(--text) !important; }
+/* Interruptores (Ajustes): pista y botón con colores del tema; sin esto, la
+   regla [data-baseweb="popover"] * les pone el fondo de superficie y en
+   oscuro solo se veía un punto blanco sin pista (Joe, 2027-01-01). */
+[data-testid="stCheckbox"] label > div:first-of-type {
+    background: var(--surface2) !important; border: 1.5px solid var(--muted) !important; }
+[data-testid="stCheckbox"] label > div:first-of-type > div {
+    background: var(--text) !important; }
+[data-testid="stCheckbox"] label:has(input:checked) > div:first-of-type {
+    background: var(--mark) !important; border-color: var(--mark) !important; }
+[data-testid="stCheckbox"] label:has(input:checked) > div:first-of-type > div {
+    background: var(--on_mark) !important; }
+[data-testid="stCheckbox"] label > div:first-of-type svg { fill: var(--on_mark) !important; }
 [data-testid="stWidgetLabel"] p { font-weight: 700; color: var(--text) !important; }
 
 /* ---------- Pestañas / expanders / alertas ---------- */
@@ -387,7 +406,8 @@ li[role="option"]:hover, li[aria-selected="true"] { background: var(--mark_soft)
 [data-baseweb="tab-border"] { background: transparent !important; }
 [data-testid="stExpander"] { background: var(--surface); border: 1px solid var(--border) !important; border-radius: 8px; box-shadow: none; }
 [data-testid="stExpander"] summary, [data-testid="stExpander"] summary * { color: var(--text) !important; font-weight: 700; }
-[data-testid="stAlert"] { border-radius: 8px; border: 1.5px solid var(--text); background: var(--mark_soft); }
+[data-testid="stAlert"] { border-radius: 8px; border: 1.5px solid var(--text); background: var(--mark_soft) !important; }
+[data-testid="stAlert"] > div { background: transparent !important; }
 [data-testid="stAlert"] * { color: var(--text) !important; }
 </style>
 """
@@ -2805,9 +2825,9 @@ def _fallos(hoy=False):
 
 def _tarjeta_fallo(f, hoy=False):
     color = (f.get("color") or "").lower()
-    borde, fondo = (("#F9CE3F", "#FFFBEA") if color == "naranja"
-                    else ("#7FB0E0", "#F4F9FF") if color == "azul"
-                    else ("#D7E2F0", "#F8FAFD"))
+    borde = ("#F9CE3F" if color == "naranja"
+             else "#7FB0E0" if color == "azul"
+             else "var(--border)")
     nombre = f.get("concepto") or f.get("concepto_id") or "Sin concepto"
     tema = f'Tema {f["tema_numero"]} · {f["tema_titulo"]}' if f.get("tema_numero") else ""
     marca = f'● {color} · ' if color in ("naranja", "azul") else ""
@@ -2821,12 +2841,11 @@ def _tarjeta_fallo(f, hoy=False):
         cuerpo += ('<p style="margin:8px 0">Sin explicación registrada todavía: '
                    'la corrección ampliada llega en el resumen de fallos de la noche.</p>')
     st.markdown(
-        f'<div style="border-left:5px solid {borde};background:{fondo};'
-        f'padding:14px 16px;border-radius:0 8px 8px 0;margin-bottom:14px">'
+        f'<div class="tarjeta-fallo" style="--borde-fallo:{borde}">'
         f'<div style="font-size:.85rem;font-weight:700;text-transform:uppercase">{esc(nombre)} '
         f'<span style="font-weight:400;text-transform:none">{marca}{veces} · '
         f'último fallo {esc(f.get("ultima") or "")} · retesteo {esc(f.get("due") or "")}</span></div>'
-        f'<div style="font-size:.85rem;opacity:.75">{esc(tema)}</div>{cuerpo}</div>',
+        f'<div class="meta">{esc(tema)}</div>{cuerpo}</div>',
         unsafe_allow_html=True)
 
 
